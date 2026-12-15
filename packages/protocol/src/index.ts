@@ -96,6 +96,7 @@ export const FlowAdapterConfigSchema = z.object({
   version: z.number().int().default(1),
   name: z.string().default("google-flow-default"),
   configured: z.boolean().default(false),
+  driverMode: z.enum(["auto", "api", "dom"]).default("auto"),
   updated_at: z.string().optional(),
   recaptchaSiteKey: z.string().optional(),
   recaptchaAction: z.string().default("VIDEO_GENERATION"),

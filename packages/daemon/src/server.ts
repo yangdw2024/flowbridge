@@ -148,7 +148,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
       if (req.method === "GET" && pathname === "/api/health") {
         sendJson(req, res, 200, {
           ok: true,
-          version: "0.1.0",
+          version: "0.1.1",
           storageBackend: store.backend,
           port: boundPort,
           extensionConnected: bridge.isConnected(),
@@ -170,7 +170,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
           .filter((j) => ["queued", "submitting", "polling", "downloading"].includes(j.status));
         sendJson(req, res, 200, {
           daemon: {
-            version: "0.1.0",
+            version: "0.1.1",
             port: boundPort,
             storageBackend: store.backend,
             noSpend: config.noSpend,

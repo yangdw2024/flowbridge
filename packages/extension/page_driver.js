@@ -100,6 +100,63 @@
     return out;
   }
 
+  let originalXhrOpen = null;
+  let originalXhrSend = null;
+
+  function shouldInspectRequest(url, method) {
+    if (!captureEnabled || !url) return false;
+    const u = url.toLowerCase();
+    if (/\.(js|css|png|jpg|jpeg|webp|gif|svg|woff2?|ico)(\?|$)/i.test(u)) return false;
+    if (u.includes("play.google.com/log") || u.includes("csp") || u.includes("analytics")) return false;
+    if (method === "POST") return true;
+    return (
+      u.includes("aisandbox-pa.googleapis.com") ||
+      u.includes("/fx/api/") ||
+      u.includes("flow.google.com") ||
+      u.includes("labs.google") ||
+      u.includes("v1:batch") ||
+      u.includes("generate") ||
+      u.includes("operation")
+    );
+  }
+
+  function emitCaptured(url, method, headers, rawBody, status, respText) {
+    let parsedBody = undefined;
+    if (typeof rawBody === "string") {
+      try {
+        parsedBody = JSON.parse(rawBody);
+      } catch {
+        parsedBody = rawBody.slice(0, 2000);
+      }
+    }
+    let preview = undefined;
+    if (typeof respText === "string") {
+      try {
+        preview = respText.length > 4000 ? respText.slice(0, 4000) : JSON.parse(respText);
+      } catch {
+        preview = respText.slice(0, 2000);
+      }
+    }
+    window.postMessage(
+      {
+        type: "FLOWBRIDGE_CAPTURED_REQUEST",
+        payload: {
+          id: `cap_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+          captured_at: new Date().toISOString(),
+          tab_url: location.href,
+          url,
+          method,
+          headers: sanitizeHeaders(headers),
+          body: parsedBody,
+          response_status: status,
+          response_preview: preview,
+          detected_kind: detectRequestKind(url, typeof rawBody === "string" ? rawBody : ""),
+        },
+      },
+      "*"
+    );
+  }
+
   function setCaptureMode(enabled) {
     captureEnabled = Boolean(enabled);
     if (captureEnabled && !originalFetch) {
@@ -107,54 +164,15 @@
       window.fetch = async function (input, init) {
         const url = typeof input === "string" ? input : input?.url || "";
         const method = (init?.method || (typeof input !== "string" && input?.method) || "GET").toUpperCase();
-        const shouldInspect =
-          captureEnabled &&
-          (url.includes("aisandbox-pa.googleapis.com") ||
-            url.includes("/fx/api/") ||
-            url.includes("flow.google.com/api") ||
-            url.includes("v1:batch") ||
-            url.includes("generate"));
+        const shouldInspect = shouldInspectRequest(url, method);
 
         const resp = await originalFetch(input, init);
 
         if (shouldInspect) {
           try {
-            let parsedBody = undefined;
-            const rawBody = init?.body;
-            if (typeof rawBody === "string") {
-              try {
-                parsedBody = JSON.parse(rawBody);
-              } catch {
-                parsedBody = rawBody.slice(0, 2000);
-              }
-            }
-            let preview = undefined;
-            try {
-              const cloned = resp.clone();
-              const txt = await cloned.text();
-              preview = txt.length > 4000 ? txt.slice(0, 4000) : JSON.parse(txt);
-            } catch {
-              preview = undefined;
-            }
-
-            window.postMessage(
-              {
-                type: "FLOWBRIDGE_CAPTURED_REQUEST",
-                payload: {
-                  id: `cap_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
-                  captured_at: new Date().toISOString(),
-                  tab_url: location.href,
-                  url,
-                  method,
-                  headers: sanitizeHeaders(init?.headers),
-                  body: parsedBody,
-                  response_status: resp.status,
-                  response_preview: preview,
-                  detected_kind: detectRequestKind(url, typeof rawBody === "string" ? rawBody : ""),
-                },
-              },
-              "*"
-            );
+            const cloned = resp.clone();
+            const txt = await cloned.text().catch(() => undefined);
+            emitCaptured(url, method, init?.headers, init?.body, resp.status, txt);
           } catch {
             // Never interfere with page fetch
           }
@@ -162,7 +180,67 @@
         return resp;
       };
     }
+    if (captureEnabled && !originalXhrOpen) {
+      originalXhrOpen = XMLHttpRequest.prototype.open;
+      originalXhrSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        this.__fbMethod = String(method || "GET").toUpperCase();
+        this.__fbUrl = String(url || "");
+        return originalXhrOpen.call(this, method, url, ...rest);
+      };
+      XMLHttpRequest.prototype.send = function (body) {
+        if (shouldInspectRequest(this.__fbUrl, this.__fbMethod)) {
+          this.addEventListener("loadend", () => {
+            try {
+              const txt = typeof this.responseText === "string" ? this.responseText : undefined;
+              emitCaptured(this.__fbUrl, this.__fbMethod, {}, body, this.status, txt);
+            } catch {
+              // ignore
+            }
+          });
+        }
+        return originalXhrSend.call(this, body);
+      };
+    }
     return { captureEnabled };
+  }
+
+  function encodeRequestBody(bodyObj, headers) {
+    if (bodyObj === undefined) return undefined;
+    const ct = String(headers?.["content-type"] || headers?.["Content-Type"] || "").toLowerCase();
+    if (ct.includes("application/x-www-form-urlencoded") && bodyObj && typeof bodyObj === "object") {
+      const usp = new URLSearchParams();
+      for (const [k, v] of Object.entries(bodyObj)) {
+        if (Array.isArray(v)) {
+          for (const item of v) usp.append(k, String(item));
+        } else if (v !== undefined && v !== null) {
+          usp.append(k, String(v));
+        }
+      }
+      return usp.toString();
+    }
+    return typeof bodyObj === "string" ? bodyObj : JSON.stringify(bodyObj);
+  }
+
+  function parseFlowResponse(text) {
+    const cleaned = String(text || "").replace(/^\)\]\}'\s*\n?/, "");
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return { rawText: cleaned };
+    }
+  }
+
+  function extractMediaUrlsFromText(text) {
+    const unescaped = String(text || "").replace(/\\\//g, "/").replace(/\\u003d/gi, "=").replace(/\\u0026/gi, "&");
+    const matches = unescaped.match(/https:\/\/[^\s"'\\<>]+/g) || [];
+    return Array.from(
+      new Set(
+        matches.filter((u) =>
+          /(\.mp4|\.png|\.jpg|\.jpeg|\.webp|lh3\.googleusercontent\.com|storage\.googleapis\.com)/i.test(u)
+        )
+      )
+    );
   }
 
   function extractMediaUrlsDeep(obj) {
@@ -198,6 +276,166 @@
     return items;
   }
 
+  function collectVisibleMediaUrls(mode) {
+    const urls = [];
+    if (mode === "video") {
+      for (const v of document.querySelectorAll("video")) {
+        const src = v.currentSrc || v.src || v.querySelector("source")?.src;
+        if (src) urls.push(src);
+      }
+    } else {
+      for (const img of document.querySelectorAll("img")) {
+        const src = img.currentSrc || img.src;
+        if (!src) continue;
+        if (
+          img.complete &&
+          (img.naturalWidth >= 256 || /googleusercontent\.com|storage\.googleapis\.com|^blob:/i.test(src)) &&
+          img.naturalWidth >= 128
+        ) {
+          urls.push(src);
+        }
+      }
+    }
+    return Array.from(new Set(urls));
+  }
+
+  async function urlToInlineBase64(url) {
+    const resp = await fetch(url, { credentials: "include" });
+    if (!resp.ok) throw new Error(`Media fetch HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ""));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+    if (!m) throw new Error("Failed to encode media blob as base64");
+    return { mimeType: m[1], base64: m[2] };
+  }
+
+  function findPromptInput() {
+    const candidates = Array.from(
+      document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')
+    ).filter((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 80 && rect.height > 16;
+    });
+    const preferred = candidates.find((el) => {
+      const hint = (
+        el.getAttribute("placeholder") ||
+        el.getAttribute("aria-label") ||
+        el.textContent ||
+        ""
+      ).toLowerCase();
+      return /create|prompt|describe|want|generate/.test(hint);
+    });
+    return preferred || candidates[candidates.length - 1] || null;
+  }
+
+  function findSubmitButton(inputEl) {
+    const inputRect = inputEl.getBoundingClientRect();
+    const buttons = Array.from(document.querySelectorAll("button")).filter((btn) => {
+      if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return false;
+      const rect = btn.getBoundingClientRect();
+      return (
+        rect.width > 16 &&
+        rect.height > 16 &&
+        Math.abs(rect.top + rect.height / 2 - (inputRect.top + inputRect.height / 2)) < 90 &&
+        rect.left >= inputRect.left
+      );
+    });
+    return (
+      buttons.find((btn) => {
+        const label = (btn.getAttribute("aria-label") || btn.textContent || "").toLowerCase();
+        return /create|generate|submit|send|arrow_forward/.test(label);
+      }) || null
+    );
+  }
+
+  async function submitViaDom(job) {
+    const inputEl = findPromptInput();
+    if (!inputEl) {
+      throw Object.assign(new Error("Could not locate Flow prompt input box in DOM"), {
+        code: "DOM_INPUT_NOT_FOUND",
+      });
+    }
+
+    const beforeUrls = new Set(collectVisibleMediaUrls(job.mode));
+
+    inputEl.focus();
+    if (inputEl.tagName === "TEXTAREA" || inputEl.tagName === "INPUT") {
+      const proto = inputEl.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+      if (setter) setter.call(inputEl, job.prompt);
+      else inputEl.value = job.prompt;
+      inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
+      inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(inputEl);
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      document.execCommand("insertText", false, job.prompt);
+      inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
+    }
+
+    await new Promise((r) => setTimeout(r, 300));
+    const submitBtn = findSubmitButton(inputEl);
+    if (submitBtn) {
+      submitBtn.click();
+    }
+    for (const evtType of ["keydown", "keypress", "keyup"]) {
+      inputEl.dispatchEvent(
+        new KeyboardEvent(evtType, {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    }
+
+    const deadline = Date.now() + 50_000;
+    let newUrls = [];
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 900));
+      const current = collectVisibleMediaUrls(job.mode);
+      const diff = current.filter((u) => !beforeUrls.has(u));
+      if (diff.length > 0) {
+        await new Promise((r) => setTimeout(r, 1200));
+        newUrls = collectVisibleMediaUrls(job.mode).filter((u) => !beforeUrls.has(u));
+        break;
+      }
+    }
+
+    if (!newUrls.length) {
+      throw Object.assign(new Error("DOM submission timed out waiting for generated media"), {
+        code: "DOM_GENERATION_TIMEOUT",
+      });
+    }
+
+    const inlineBase64Media = [];
+    const mediaUrls = [];
+    for (const u of newUrls) {
+      try {
+        inlineBase64Media.push(await urlToInlineBase64(u));
+      } catch {
+        mediaUrls.push(u);
+      }
+    }
+
+    return {
+      remoteJobId: `dom_${Date.now()}`,
+      remoteProjectId: detectProjectId() || undefined,
+      mediaUrls,
+      inlineBase64Media,
+    };
+  }
+
   window.__FLOWBRIDGE_DRIVER__ = {
     async handle(method, params) {
       if (method === "get_tab_info") {
@@ -215,11 +453,77 @@
         return setCaptureMode(params?.enabled);
       }
 
+      if (method === "dom_fill_prompt") {
+        const { job } = params;
+        const inputEl = findPromptInput();
+        if (!inputEl) {
+          throw Object.assign(new Error("Could not locate Flow prompt input box in DOM"), {
+            code: "DOM_INPUT_NOT_FOUND",
+          });
+        }
+        const beforeUrls = collectVisibleMediaUrls(job.mode);
+        inputEl.focus();
+        if (inputEl.tagName === "TEXTAREA" || inputEl.tagName === "INPUT") {
+          const proto = inputEl.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+          if (setter) setter.call(inputEl, job.prompt);
+          else inputEl.value = job.prompt;
+          inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
+          inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(inputEl);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          document.execCommand("insertText", false, job.prompt);
+          inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
+        }
+        return { beforeUrls };
+      }
+
+      if (method === "dom_wait_for_media") {
+        const { job, beforeUrls: beforeArr } = params;
+        const beforeUrls = new Set(beforeArr || []);
+        const deadline = Date.now() + 50_000;
+        let newUrls = [];
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 900));
+          const current = collectVisibleMediaUrls(job.mode);
+          const diff = current.filter((u) => !beforeUrls.has(u));
+          if (diff.length > 0) {
+            await new Promise((r) => setTimeout(r, 1200));
+            newUrls = collectVisibleMediaUrls(job.mode).filter((u) => !beforeUrls.has(u));
+            break;
+          }
+        }
+        if (!newUrls.length) {
+          throw Object.assign(new Error("DOM submission timed out waiting for generated media"), {
+            code: "DOM_GENERATION_TIMEOUT",
+          });
+        }
+        const inlineBase64Media = [];
+        const mediaUrls = [];
+        for (const u of newUrls) {
+          try {
+            inlineBase64Media.push(await urlToInlineBase64(u));
+          } catch {
+            mediaUrls.push(u);
+          }
+        }
+        return {
+          remoteJobId: `dom_${Date.now()}`,
+          remoteProjectId: detectProjectId() || undefined,
+          mediaUrls,
+          inlineBase64Media,
+        };
+      }
+
       if (method === "submit_generation") {
         const { job, adapter, referenceBlobs } = params;
         const ep = job.mode === "video" ? adapter.endpoints.video : adapter.endpoints.image;
-        if (!ep) {
-          throw Object.assign(new Error("Endpoint not configured in adapter"), { code: "NEEDS_CALIBRATION" });
+        if (adapter.driverMode === "dom" || !ep) {
+          return await submitViaDom(job);
         }
 
         const projectId = detectProjectId();
@@ -231,6 +535,9 @@
           project_id: projectId,
           recaptcha_token: recaptchaToken,
           seed: Math.floor(Math.random() * 2147483647),
+          uuid1: crypto.randomUUID().toUpperCase(),
+          uuid2: crypto.randomUUID().toUpperCase(),
+          uuid3: crypto.randomUUID().toUpperCase(),
           reference_image_base64: referenceBlobs?.[0]?.base64 || "",
           reference_image_mime: referenceBlobs?.[0]?.mimeType || "image/png",
         };
@@ -238,21 +545,32 @@
         const url = deepReplace(ep.url, vars);
         const headers = deepReplace(ep.headers || { "content-type": "application/json" }, vars);
         const bodyObj = ep.bodyTemplate !== undefined ? deepReplace(ep.bodyTemplate, vars) : undefined;
+        if (bodyObj && typeof bodyObj === "object" && "at" in bodyObj && window.WIZ_global_data?.SNlM0e) {
+          bodyObj.at = [window.WIZ_global_data.SNlM0e];
+        }
 
-        const resp = await fetch(url, {
+        let resp = await fetch(url, {
           method: ep.method || "POST",
           credentials: "include",
           headers,
-          body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
+          body: encodeRequestBody(bodyObj, headers),
         });
 
-        const text = await resp.text();
-        let data;
-        try {
-          data = JSON.parse(text);
-        } catch {
-          data = { rawText: text };
+        let text = await resp.text();
+        if (resp.status === 400 && bodyObj && typeof bodyObj === "object" && "at" in bodyObj) {
+          const xsrfMatch = text.match(/\["xsrf","([^"]+)"/);
+          if (xsrfMatch) {
+            bodyObj.at = [xsrfMatch[1]];
+            resp = await fetch(url, {
+              method: ep.method || "POST",
+              credentials: "include",
+              headers,
+              body: encodeRequestBody(bodyObj, headers),
+            });
+            text = await resp.text();
+          }
         }
+        const data = parseFlowResponse(text);
 
         if (!resp.ok) {
           throw Object.assign(new Error(`Flow API HTTP ${resp.status}: ${text.slice(0, 300)}`), {
@@ -262,22 +580,36 @@
 
         const remoteJobId = ep.responseJobIdPath
           ? getByPath(data, ep.responseJobIdPath)
-          : data?.operations?.[0]?.operation?.name || data?.operationName || data?.name;
+          : data?.operations?.[0]?.operation?.name ||
+            data?.operationName ||
+            data?.name ||
+            (text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)?.[0] || undefined);
 
         const configuredUrls = ep.responseMediaUrlsPath ? getByPath(data, ep.responseMediaUrlsPath) : undefined;
         const mediaUrls = Array.isArray(configuredUrls)
           ? configuredUrls
           : typeof configuredUrls === "string"
             ? [configuredUrls]
-            : extractMediaUrlsDeep(data);
+            : Array.from(new Set([...extractMediaUrlsDeep(data), ...extractMediaUrlsFromText(text)]));
 
         const inlineBase64Media = extractInlineBase64Deep(data);
+
+        if (
+          adapter.driverMode !== "api" &&
+          !inlineBase64Media.length &&
+          !mediaUrls.length &&
+          !remoteJobId &&
+          (text.includes("PUBLIC_ERROR_UNUSUAL_ACTIVITY") || /\["wrb\.fr","[^"]+",null,null,null,\[\d+/.test(text))
+        ) {
+          return await submitViaDom(job);
+        }
 
         return {
           remoteJobId: remoteJobId ? String(remoteJobId) : undefined,
           remoteProjectId: projectId || undefined,
           mediaUrls,
           inlineBase64Media,
+          rawTextSnippet: text.slice(0, 600),
         };
       }
 
@@ -291,21 +623,38 @@
         const url = deepReplace(ep.url, vars);
         const headers = deepReplace(ep.headers || { "content-type": "application/json" }, vars);
         const bodyObj = ep.bodyTemplate !== undefined ? deepReplace(ep.bodyTemplate, vars) : undefined;
+        if (bodyObj && typeof bodyObj === "object" && "at" in bodyObj && window.WIZ_global_data?.SNlM0e) {
+          bodyObj.at = [window.WIZ_global_data.SNlM0e];
+        }
 
-        const resp = await fetch(url, {
+        let resp = await fetch(url, {
           method: ep.method || "POST",
           credentials: "include",
           headers,
-          body: bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined,
+          body: encodeRequestBody(bodyObj, headers),
         });
 
-        const data = await resp.json();
+        let text = await resp.text();
+        if (resp.status === 400 && bodyObj && typeof bodyObj === "object" && "at" in bodyObj) {
+          const xsrfMatch = text.match(/\["xsrf","([^"]+)"/);
+          if (xsrfMatch) {
+            bodyObj.at = [xsrfMatch[1]];
+            resp = await fetch(url, {
+              method: ep.method || "POST",
+              credentials: "include",
+              headers,
+              body: encodeRequestBody(bodyObj, headers),
+            });
+            text = await resp.text();
+          }
+        }
+        const data = parseFlowResponse(text);
         const rawStatus = String(
           (ep.responseStatusPath ? getByPath(data, ep.responseStatusPath) : data?.status || data?.operations?.[0]?.status) ||
             ""
         ).toUpperCase();
 
-        const mediaUrls = extractMediaUrlsDeep(data);
+        const mediaUrls = Array.from(new Set([...extractMediaUrlsDeep(data), ...extractMediaUrlsFromText(text)]));
         if (mediaUrls.length > 0 || (ep.doneStatusValues || []).includes(rawStatus)) {
           return { state: "done", progress: 100, mediaUrls };
         }

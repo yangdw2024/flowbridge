@@ -120,6 +120,33 @@ async function getPrimaryFlowTab() {
   return tabs.find((t) => t.active) || tabs[0];
 }
 
+async function pressEnterTrusted(tabId) {
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+      type: "rawKeyDown",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    });
+    await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    });
+  } finally {
+    try {
+      await chrome.debugger.detach(target);
+    } catch {
+      // ignore detach race
+    }
+  }
+}
+
 async function handleRpc(req) {
   try {
     if (req.method === "get_status") {
@@ -156,6 +183,19 @@ async function handleRpc(req) {
     }
 
     const tab = await getPrimaryFlowTab();
+    if (req.method === "submit_generation") {
+      const adapter = req.params?.adapter;
+      const job = req.params?.job;
+      const ep = job?.mode === "video" ? adapter?.endpoints?.video : adapter?.endpoints?.image;
+      if (adapter?.driverMode === "dom" || !ep) {
+        const { beforeUrls } = await runInMainWorld(tab.id, "dom_fill_prompt", { job });
+        await new Promise((r) => setTimeout(r, 250));
+        await pressEnterTrusted(tab.id);
+        const result = await runInMainWorld(tab.id, "dom_wait_for_media", { job, beforeUrls });
+        sendWs({ type: "rpc_response", id: req.id, ok: true, result });
+        return;
+      }
+    }
     const result = await runInMainWorld(tab.id, req.method, req.params);
     sendWs({ type: "rpc_response", id: req.id, ok: true, result });
   } catch (err) {
@@ -235,5 +275,73 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   return false;
 });
+
+function detectKindFromWebRequest(url, bodyStr) {
+  const u = (url || "").toLowerCase();
+  const b = (bodyStr || "").toLowerCase();
+  if (u.includes("video") || b.includes("veo") || u.includes("batchasyncgeneratevideo")) return "video";
+  if (u.includes("image") || b.includes("imagen") || u.includes("generateimage") || b.includes("nano")) return "image";
+  if (u.includes("check") || u.includes("status") || u.includes("operation")) return "poll";
+  if (u.includes("history") || u.includes("workflow") || u.includes("media")) return "history";
+  return "unknown";
+}
+
+if (chrome.webRequest?.onBeforeRequest) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (!captureEnabled) return;
+      if (details.method !== "POST") return;
+      const url = details.url || "";
+      if (url.includes("play.google.com/log") || url.includes("analytics")) return;
+
+      let rawBody = "";
+      if (details.requestBody?.raw?.length) {
+        try {
+          const decoder = new TextDecoder("utf-8");
+          rawBody = details.requestBody.raw
+            .map((part) => (part.bytes ? decoder.decode(part.bytes) : ""))
+            .join("");
+        } catch {
+          rawBody = "";
+        }
+      } else if (details.requestBody?.formData) {
+        rawBody = JSON.stringify(details.requestBody.formData);
+      }
+
+      let parsedBody = undefined;
+      if (rawBody) {
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          parsedBody = rawBody.slice(0, 2000);
+        }
+      }
+
+      const isFormData = Boolean(details.requestBody?.formData);
+      sendWs({
+        type: "captured_request",
+        payload: {
+          id: `cap_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
+          captured_at: new Date().toISOString(),
+          tab_url: details.initiator || url,
+          url,
+          method: details.method,
+          headers: {
+            "content-type": isFormData ? "application/x-www-form-urlencoded" : "application/json",
+          },
+          body: parsedBody,
+          detected_kind: detectKindFromWebRequest(url, rawBody),
+        },
+      });
+    },
+    {
+      urls: [
+        "https://*.googleapis.com/*",
+        "https://*.google.com/*"
+      ],
+    },
+    ["requestBody"]
+  );
+}
 
 connect();

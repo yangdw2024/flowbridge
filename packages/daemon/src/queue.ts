@@ -268,7 +268,7 @@ export class JobQueue {
   private async runSubmission(job: JobRecord): Promise<void> {
     const adapter = this.getAdapter();
     const endpoint = job.mode === "video" ? adapter.endpoints.video : adapter.endpoints.image;
-    if (!adapter.configured || !endpoint) {
+    if (adapter.driverMode !== "dom" && (!adapter.configured || !endpoint)) {
       const updated = this.store.updateJob(job.id, {
         status: "failed",
         error_code: "NEEDS_CALIBRATION",
@@ -291,6 +291,7 @@ export class JobQueue {
       remoteProjectId?: string;
       mediaUrls?: string[];
       inlineBase64Media?: Array<{ base64: string; mimeType: string }>;
+      rawTextSnippet?: string;
     };
 
     try {
@@ -343,8 +344,7 @@ export class JobQueue {
     const failed = this.store.updateJob(job.id, {
       status: "failed",
       error_code: "UNEXPECTED_RESPONSE",
-      error_message:
-        "Flow responded 200 OK, but neither media URLs nor remoteJobId matched adapter response paths.",
+      error_message: `Flow responded 200 OK, but neither media URLs nor remoteJobId matched adapter response paths.${result?.rawTextSnippet ? " Snippet: " + result.rawTextSnippet : ""}`,
     });
     this.emitUpdate(failed);
   }

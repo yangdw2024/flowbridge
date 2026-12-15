@@ -1,18 +1,21 @@
 {
   "manifest_version": 3,
   "name": "FlowBridge Chrome Driver",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Connects your logged-in Google Flow tab to local FlowBridge Daemon and MCP server without Playwright.",
   "permissions": [
     "tabs",
     "scripting",
     "storage",
-    "alarms"
+    "alarms",
+    "webRequest",
+    "debugger"
   ],
   "host_permissions": [
     "https://flow.google.com/*",
     "https://labs.google/*",
-    "https://aisandbox-pa.googleapis.com/*",
+    "https://*.googleapis.com/*",
+    "https://*.google.com/*",
     "http://127.0.0.1/*"
   ],
   "background": {

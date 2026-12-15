@@ -1,6 +1,6 @@
 {
   "name": "flowbridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Zero-Playwright Chrome MV3 bridge, SQLite async queue daemon, lightweight Web preview panel, and minimal 4-tool MCP server for Google Flow",
   "type": "module",

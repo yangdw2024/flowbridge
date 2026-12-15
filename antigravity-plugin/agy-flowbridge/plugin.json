@@ -1,7 +1,7 @@
 {
   "name": "agy-flowbridge",
   "displayName": "FlowBridge (Google Flow Media Studio)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-Playwright Google Flow bridge for Antigravity: reuse your logged-in Chrome tab via MV3 extension, run SQLite-backed async image/video queues with anti-overspend protection, preview local assets, and control everything through 4 focused MCP tools.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

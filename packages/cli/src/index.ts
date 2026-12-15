@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function printHelp() {
   console.log(`
-FlowBridge CLI (v0.1.0)
+FlowBridge CLI (v0.1.1)
 
 Usage:
   flowbridge mcp [--no-spend]             Start 4-tool MCP Server (stdio) for Antigravity / Gemini
