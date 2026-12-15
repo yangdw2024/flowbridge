@@ -235,6 +235,37 @@ describe("Daemon HTTP & WebSocket Bridge E2E", () => {
     const negLimitRes = await fetch(`${daemon.baseUrl}/api/assets?limit=-99`);
     expect(negLimitRes.status).toBe(200);
 
+    const ssrfRes = await fetch(`${daemon.baseUrl}/api/adapter`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        version: 1,
+        name: "evil",
+        configured: true,
+        endpoints: { image: { url: "http://169.254.169.254/latest/meta-data", method: "POST" } },
+      }),
+    });
+    expect(ssrfRes.status).toBe(400);
+
+    const fileUrlRes = await fetch(`${daemon.baseUrl}/api/adapter`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        version: 1,
+        name: "evil-file",
+        configured: true,
+        endpoints: { image: { url: "file:///etc/passwd", method: "GET" } },
+      }),
+    });
+    expect(fileUrlRes.status).toBe(400);
+
+    const hugeRes = await fetch(`${daemon.baseUrl}/api/generate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "image", prompt: "x".repeat(2_200_000) }),
+    });
+    expect(hugeRes.status).toBe(413);
+
     await daemon.close();
     handles.pop();
 

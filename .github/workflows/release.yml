@@ -42,8 +42,8 @@ jobs:
           TAG="${{ inputs.tag || github.ref_name }}"
           VER="${TAG#v}"
           mkdir -p release-assets
-          (cd antigravity-plugin && zip -r "../release-assets/agy-flowbridge-${VER}.zip" agy-flowbridge)
-          (cd packages && zip -r "../release-assets/flowbridge-extension-${VER}.zip" extension)
+          (cd antigravity-plugin/agy-flowbridge && zip -r "../../release-assets/agy-flowbridge-${VER}.zip" .)
+          (cd packages/extension && zip -r "../../release-assets/flowbridge-extension-${VER}.zip" .)
           (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

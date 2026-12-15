@@ -1,6 +1,6 @@
 {
   "name": "@flowbridge/daemon",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",

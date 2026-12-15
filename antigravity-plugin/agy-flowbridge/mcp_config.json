@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "agy-flowbridge": {
-      "command": "node",
+      "command": "npx",
       "args": [
-        "E:/YDW/Gemini_Project/006/node_modules/tsx/dist/cli.mjs",
-        "E:/YDW/Gemini_Project/006/packages/cli/src/index.ts",
+        "-y",
+        "@yangdw2024/flowbridge",
         "mcp"
       ],
       "env": {

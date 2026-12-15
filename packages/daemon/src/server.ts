@@ -16,10 +16,42 @@ import { JobQueue } from "./queue.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "../public");
 
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+function isSafeAdapterEndpointUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "::1" ||
+      h.startsWith("10.") ||
+      h.startsWith("192.168.") ||
+      h.startsWith("169.254.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function readJsonBody(req: http.IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      const err = new Error("Request body exceeds 2 MB limit") as Error & { code?: string };
+      err.code = "PAYLOAD_TOO_LARGE";
+      throw err;
+    }
+    chunks.push(buf);
   }
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString("utf-8"));
@@ -148,7 +180,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
       if (req.method === "GET" && pathname === "/api/health") {
         sendJson(req, res, 200, {
           ok: true,
-          version: "0.1.1",
+          version: "0.1.2",
           storageBackend: store.backend,
           port: boundPort,
           extensionConnected: bridge.isConnected(),
@@ -170,7 +202,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
           .filter((j) => ["queued", "submitting", "polling", "downloading"].includes(j.status));
         sendJson(req, res, 200, {
           daemon: {
-            version: "0.1.1",
+            version: "0.1.2",
             port: boundPort,
             storageBackend: store.backend,
             noSpend: config.noSpend,
@@ -303,7 +335,16 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
 
       if (req.method === "PUT" && pathname === "/api/adapter") {
         const body = await readJsonBody(req);
-        adapter = saveAdapter(config.adapterPath, FlowAdapterConfigSchema.parse(body));
+        const parsed = FlowAdapterConfigSchema.parse(body);
+        for (const ep of Object.values(parsed.endpoints)) {
+          if (ep && !isSafeAdapterEndpointUrl(ep.url)) {
+            return sendJson(req, res, 400, {
+              error: "Adapter endpoint URL must be a public HTTPS URL",
+              code: "UNSAFE_ADAPTER_URL",
+            });
+          }
+        }
+        adapter = saveAdapter(config.adapterPath, parsed);
         broadcastUi("adapter_updated", adapter);
         sendJson(req, res, 200, { ok: true, adapter });
         return;
@@ -371,11 +412,13 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
       sendJson(req, res, 404, { error: `Unknown route: ${req.method} ${pathname}` });
     } catch (err: any) {
       const status =
-        err?.code === "NO_SPEND_BLOCKED" || err?.code === "CREDIT_LIMIT_EXCEEDED"
-          ? 403
-          : err?.name === "ZodError" || err instanceof SyntaxError
-            ? 400
-            : 500;
+        err?.code === "PAYLOAD_TOO_LARGE"
+          ? 413
+          : err?.code === "NO_SPEND_BLOCKED" || err?.code === "CREDIT_LIMIT_EXCEEDED"
+            ? 403
+            : err?.name === "ZodError" || err instanceof SyntaxError
+              ? 400
+              : 500;
       sendJson(req, res, status, {
         error: err?.message || "Internal server error",
         code: err?.code || err?.name || "INTERNAL_ERROR",
