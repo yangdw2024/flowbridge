@@ -192,4 +192,63 @@ describe("Daemon HTTP & WebSocket Bridge E2E", () => {
     expect(vidJson.job.status).toBe("uncertain");
     expect(vidJson.job.error_code).toBe("EXTENSION_DISCONNECTED");
   });
+
+  it("enforces local-only Origin/Host guards, handles malformed params/JSON, and keeps SQLite integrity", async () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "flowbridge-sec-"));
+    tempDirs.push(homeDir);
+    const config = loadOrCreateConfig({ homeDir, port: 0 });
+    const daemon = await startDaemonServer(config);
+    handles.push(daemon);
+
+    const evilOriginRes = await fetch(`${daemon.baseUrl}/api/settings`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify({ noSpend: false }),
+    });
+    expect(evilOriginRes.status).toBe(403);
+    expect(evilOriginRes.headers.get("access-control-allow-origin")).toBeNull();
+
+    const wsRejected = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`${daemon.baseUrl.replace("http", "ws")}/ws/ui`, {
+        headers: { origin: "https://evil.example" },
+      });
+      ws.on("unexpected-response", (_req, res) => resolve(res.statusCode === 403));
+      ws.on("open", () => {
+        ws.close();
+        resolve(false);
+      });
+      ws.on("error", () => {
+        // handled by unexpected-response
+      });
+    });
+    expect(wsRejected).toBe(true);
+
+    const badJsonRes = await fetch(`${daemon.baseUrl}/api/generate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{bad-json",
+    });
+    expect(badJsonRes.status).toBe(400);
+
+    const badLimitRes = await fetch(`${daemon.baseUrl}/api/jobs?limit=abc`);
+    expect(badLimitRes.status).toBe(200);
+    const negLimitRes = await fetch(`${daemon.baseUrl}/api/assets?limit=-99`);
+    expect(negLimitRes.status).toBe(200);
+
+    await daemon.close();
+    handles.pop();
+
+    const { createRequire } = await import("node:module");
+    const req = createRequire(import.meta.url);
+    const { DatabaseSync } = req("node:sqlite") as {
+      DatabaseSync: new (p: string) => {
+        prepare: (sql: string) => { get: () => { integrity_check: string } };
+        close: () => void;
+      };
+    };
+    const db = new DatabaseSync(config.dbPath);
+    const row = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+    db.close();
+    expect(row.integrity_check).toBe("ok");
+  });
 });

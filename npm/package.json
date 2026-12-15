@@ -1,0 +1,42 @@
+{
+  "name": "@yangdw2024/flowbridge",
+  "version": "0.1.0",
+  "description": "Zero-Playwright Chrome MV3 bridge, SQLite async queue daemon, lightweight Web preview panel, and minimal 4-tool MCP server for Google Flow",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yangdw2024/flowbridge.git"
+  },
+  "homepage": "https://github.com/yangdw2024/flowbridge",
+  "keywords": [
+    "google-flow",
+    "mcp",
+    "antigravity",
+    "chrome-extension",
+    "veo",
+    "imagen"
+  ],
+  "bin": {
+    "flowbridge": "bin/flowbridge.js"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "extension/",
+    "antigravity-plugin/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ws": "^8.18.0",
+    "zod": "^3.24.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

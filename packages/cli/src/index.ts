@@ -44,10 +44,17 @@ async function main() {
 
   if (cmd === "mcp-config") {
     const noSpend = args.includes("--no-spend");
-    const repoRoot = path.resolve(__dirname, "../../..");
-    const tsxCli = path.join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs").replace(/\\/g, "/");
-    const entry = path.resolve(__dirname, "index.ts").replace(/\\/g, "/");
-    const mcpArgs = [tsxCli, entry, "mcp"];
+    const currentFile = fileURLToPath(import.meta.url);
+    const isCompiled = currentFile.endsWith(".js");
+    let mcpArgs: string[];
+    if (isCompiled) {
+      mcpArgs = [currentFile.replace(/\\/g, "/"), "mcp"];
+    } else {
+      const repoRoot = path.resolve(__dirname, "../../..");
+      const tsxCli = path.join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs").replace(/\\/g, "/");
+      const entry = path.resolve(__dirname, "index.ts").replace(/\\/g, "/");
+      mcpArgs = [tsxCli, entry, "mcp"];
+    }
     if (noSpend) mcpArgs.push("--no-spend");
     const snippet = {
       mcpServers: {

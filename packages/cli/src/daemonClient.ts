@@ -27,29 +27,41 @@ export function resolveTsxCli(): string | null {
 export async function ensureDaemonRunning(opts?: { noSpend?: boolean }): Promise<void> {
   if (await isDaemonHealthy()) return;
 
-  const daemonEntry = path.resolve(__dirname, "../../daemon/src/index.ts");
-  const tsxCli = resolveTsxCli();
-
-  if (tsxCli) {
-    const args = [tsxCli, daemonEntry, "--port", String(PORT)];
+  const compiledDaemonEntry = path.resolve(__dirname, "../../daemon/src/index.js");
+  if (fs.existsSync(compiledDaemonEntry)) {
+    const args = [compiledDaemonEntry, "--port", String(PORT)];
     if (opts?.noSpend) args.push("--no-spend");
     const child = spawn(process.execPath, args, {
-      cwd: REPO_ROOT,
       detached: true,
       stdio: "ignore",
       windowsHide: true,
     });
     child.unref();
   } else {
-    const args = ["--import", "tsx", daemonEntry, "--port", String(PORT)];
-    if (opts?.noSpend) args.push("--no-spend");
-    const child = spawn(process.execPath, args, {
-      cwd: REPO_ROOT,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.unref();
+    const daemonEntry = path.resolve(__dirname, "../../daemon/src/index.ts");
+    const tsxCli = resolveTsxCli();
+
+    if (tsxCli) {
+      const args = [tsxCli, daemonEntry, "--port", String(PORT)];
+      if (opts?.noSpend) args.push("--no-spend");
+      const child = spawn(process.execPath, args, {
+        cwd: REPO_ROOT,
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    } else {
+      const args = ["--import", "tsx", daemonEntry, "--port", String(PORT)];
+      if (opts?.noSpend) args.push("--no-spend");
+      const child = spawn(process.execPath, args, {
+        cwd: REPO_ROOT,
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    }
   }
 
   for (let i = 0; i < 30; i++) {

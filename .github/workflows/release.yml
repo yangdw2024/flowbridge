@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install & Verify
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm verify
+      - name: Build npm package
+        run: |
+          pnpm build:npm
+          cd npm && npm pkg fix && npm pack --dry-run
+      - name: Publish to npm
+        if: env.NPM_TOKEN != ''
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc
+          cd npm && npm publish --access public || echo "Already published"
+      - name: Package Antigravity plugin & extension zip
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          mkdir -p release-assets
+          (cd antigravity-plugin && zip -r "../release-assets/agy-flowbridge-${VER}.zip" agy-flowbridge)
+          (cd packages && zip -r "../release-assets/flowbridge-extension-${VER}.zip" extension)
+          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: |
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
+          generate_release_notes: true
