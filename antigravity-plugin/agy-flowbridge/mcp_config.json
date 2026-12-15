@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "agy-flowbridge": {
+      "command": "node",
+      "args": [
+        "E:/YDW/Gemini_Project/006/node_modules/tsx/dist/cli.mjs",
+        "E:/YDW/Gemini_Project/006/packages/cli/src/index.ts",
+        "mcp"
+      ],
+      "env": {
+        "FLOWBRIDGE_PORT": "18765"
+      }
+    }
+  }
+}

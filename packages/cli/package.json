@@ -1,0 +1,17 @@
+{
+  "name": "@flowbridge/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "flowbridge": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@flowbridge/protocol": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  }
+}

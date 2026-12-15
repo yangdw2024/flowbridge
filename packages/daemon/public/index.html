@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlowBridge Studio — Local Queue & Asset Preview</title>
+  <style>
+    :root {
+      --bg: #0f1117; --panel: #171a23; --panel-2: #1f2430; --border: #2a3040;
+      --text: #e6eaf2; --muted: #8b95ab; --accent: #5b8cff;
+      --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+    .brand { font-weight: 700; font-size: 18px; display: flex; align-items: center; gap: 10px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--amber); }
+    .tabs { display: flex; gap: 8px; }
+    button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 13px; cursor: pointer; font-size: 13px; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    button.danger { border-color: var(--red); color: #fca5a5; }
+    button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit; }
+    textarea { width: 100%; min-height: 76px; resize: vertical; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .status-badge { font-size: 11px; padding: 2px 8px; border-radius: 6px; font-weight: 600; text-transform: uppercase; }
+    .st-done { background: rgba(34,197,94,0.16); color: #4ade80; }
+    .st-queued, .st-submitting, .st-polling, .st-downloading { background: rgba(91,140,255,0.18); color: #93c5fd; }
+    .st-uncertain { background: rgba(245,158,11,0.18); color: #fbbf24; }
+    .st-failed, .st-cancelled { background: rgba(239,68,68,0.18); color: #f87171; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+    .asset-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+    .asset-media { width: 100%; aspect-ratio: 16/9; background: #000; object-fit: cover; display: block; }
+    .asset-body { padding: 12px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    pre { background: #0a0c10; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 320px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>FlowBridge</span>
+      <span class="pill" id="extPill"><span class="dot" id="extDot"></span><span id="extText">Extension Offline</span></span>
+      <span class="pill" id="tabPill"><span class="dot" id="tabDot"></span><span id="tabText">No Flow Tab</span></span>
+      <span class="pill" id="adapterPill"><span class="dot" id="adapterDot"></span><span id="adapterText">Adapter Uncalibrated</span></span>
+    </div>
+    <div class="row">
+      <button id="noSpendBtn" onclick="toggleNoSpend()">No-Spend: OFF</button>
+      <div class="tabs">
+        <button class="active" data-tab="studio" onclick="switchTab('studio', this)">生成与队列</button>
+        <button data-tab="gallery" onclick="switchTab('gallery', this)">本地资产库</button>
+        <button data-tab="calibrate" onclick="switchTab('calibrate', this)">接口自校准</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section id="tab-studio">
+      <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <strong>快速发起测试任务</strong>
+          <span class="muted" id="refHint"></span>
+        </div>
+        <textarea id="promptInput" placeholder="输入生图或生视频 Prompt，例如：A cyberpunk cat walking through rain-slicked neon alleys in Tokyo, cinematic 4k"></textarea>
+        <div class="row" style="margin-top: 10px;">
+          <select id="modeSelect">
+            <option value="image">图片 (Image · 0 积分)</option>
+            <option value="video">视频 (Video · 消耗积分)</option>
+          </select>
+          <select id="modelSelect">
+            <option value="auto">Model: auto</option>
+            <option value="imagen">imagen</option>
+            <option value="veo-3.1-fast">veo-3.1-fast</option>
+            <option value="veo-3.1-quality">veo-3.1-quality</option>
+          </select>
+          <select id="ratioSelect">
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+            <option value="1:1">1:1</option>
+          </select>
+          <input id="refInput" placeholder="可选参考图 asset_id 或本地路径" style="flex:1; min-width:220px;" />
+          <button onclick="submitGen(true)">Dry Run 预估</button>
+          <button class="primary" onclick="submitGen(false)">加入队列</button>
+        </div>
+        <div id="genMsg" class="muted" style="margin-top: 8px;"></div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+          <strong>任务队列（SQLite 持久化 · 断电防误扣）</strong>
+          <button onclick="refreshAll()">刷新</button>
+        </div>
+        <table>
+          <thead>
+            <tr><th>Job ID</th><th>类型 / 模型</th><th>Prompt</th><th>状态</th><th>进度</th><th>操作</th></tr>
+          </thead>
+          <tbody id="jobsBody"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="tab-gallery" class="hidden">
+      <div class="card row">
+        <input id="assetSearch" placeholder="按 Prompt / ID / Tag 搜索..." style="flex:1" oninput="loadAssets()" />
+        <select id="assetMode" onchange="loadAssets()">
+          <option value="">全部类型</option>
+          <option value="image">仅图片</option>
+          <option value="video">仅视频</option>
+        </select>
+      </div>
+      <div class="gallery" id="galleryGrid"></div>
+    </section>
+    <section id="tab-calibrate" class="hidden">
+      <div class="card">
+        <div class="row" style="justify-content: space-between;">
+          <div>
+            <strong>Google Flow 接口录像自校准</strong>
+            <p class="muted" style="margin: 4px 0 0;">
+              1) 点击右侧“开启录制”；2) 在 Chrome 的 Flow 页面手动点一次生图或生视频；3) 在下方选中捕获的请求，一键应用到 Adapter。
+            </p>
+          </div>
+          <div class="row">
+            <button id="captureBtn" class="primary" onclick="toggleCapture()">开启录制</button>
+            <button onclick="clearCaptures()">清空列表</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row" style="margin-bottom: 10px;">
+          <strong>已捕获的 Flow API 请求</strong>
+          <input id="promptSampleInput" placeholder="输入你刚才测试用的 Prompt（用于自动替换为 {{prompt}} 模板）" style="flex:1; min-width:300px;" />
+        </div>
+        <div id="capturesList" class="muted">暂无捕获记录</div>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+          <strong>当前生效的 adapter.json（支持手动微调并热更新）</strong>
+          <button class="primary" onclick="saveRawAdapter()">保存 Adapter</button>
+        </div>
+        <textarea id="adapterEditor" style="min-height: 240px; font-family: monospace;"></textarea>
+      </div>
+    </section>
+  </main>
+  <script>
+    let currentStatus = null;
+    let captureEnabled = false;
+    function switchTab(name, btn) {
+      document.querySelectorAll('main > section').forEach(s => s.classList.add('hidden'));
+      document.getElementById('tab-' + name).classList.remove('hidden');
+      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (name === 'gallery') loadAssets();
+      if (name === 'calibrate') loadAdapterAndCaptures();
+    }
+    async function api(path, opts = {}) {
+      const res = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+    async function loadStatus() {
+      const st = await api('/api/status');
+      currentStatus = st;
+      captureEnabled = Boolean(st.captureEnabled);
+      const extOk = st.extension.connected;
+      document.getElementById('extDot').className = 'dot ' + (extOk ? 'ok' : '');
+      document.getElementById('extText').textContent = extOk ? 'Chrome Extension Online' : 'Extension Offline';
+      const loggedInTab = (st.flowTabs || []).find(t => t.loggedIn) || (st.flowTabs || [])[0];
+      document.getElementById('tabDot').className = 'dot ' + (loggedInTab?.loggedIn ? 'ok' : loggedInTab ? 'warn' : '');
+      document.getElementById('tabText').textContent = loggedInTab ? (loggedInTab.loggedIn ? 'Flow Logged In' : 'Flow Tab Open (Check Login)') : 'No Flow Tab';
+      document.getElementById('adapterDot').className = 'dot ' + (st.adapter.configured ? 'ok' : 'warn');
+      document.getElementById('adapterText').textContent = st.adapter.configured ? 'Adapter Ready' : 'Adapter Needs Calibration';
+      const nsBtn = document.getElementById('noSpendBtn');
+      nsBtn.textContent = st.daemon.noSpend ? 'No-Spend: ON (安全锁)' : 'No-Spend: OFF';
+      nsBtn.className = st.daemon.noSpend ? 'primary' : '';
+      const capBtn = document.getElementById('captureBtn');
+      if (capBtn) {
+        capBtn.textContent = captureEnabled ? '停止录制 (Recording...)' : '开启录制';
+        capBtn.className = captureEnabled ? 'danger' : 'primary';
+      }
+    }
+    async function toggleNoSpend() {
+      if (!currentStatus) return;
+      await api('/api/settings', { method: 'POST', body: JSON.stringify({ noSpend: !currentStatus.daemon.noSpend }) });
+      await loadStatus();
+    }
+    async function submitGen(dryRun) {
+      const msg = document.getElementById('genMsg');
+      msg.textContent = '提交中...';
+      try {
+        const refVal = document.getElementById('refInput').value.trim();
+        const body = {
+          mode: document.getElementById('modeSelect').value,
+          model: document.getElementById('modelSelect').value,
+          aspect_ratio: document.getElementById('ratioSelect').value,
+          prompt: document.getElementById('promptInput').value.trim(),
+          reference_images: refVal ? [refVal] : [],
+          wait: false,
+          dry_run: dryRun,
+        };
+        const res = await api('/api/generate', { method: 'POST', body: JSON.stringify(body) });
+        msg.textContent = dryRun
+          ? `预估结果：消耗约 ${res.estimated_credits} 积分${res.blocked_by_guard ? '（当前被 No-Spend 拦截）' : ''}`
+          : `已入队：${res.job.id}`;
+        loadJobs();
+      } catch (e) {
+        msg.textContent = '错误：' + e.message;
+      }
+    }
+    async function loadJobs() {
+      const { jobs } = await api('/api/jobs?limit=30');
+      const tbody = document.getElementById('jobsBody');
+      if (!jobs.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无任务</td></tr>';
+        return;
+      }
+      tbody.innerHTML = jobs.map(j => `
+        <tr>
+          <td><code>${j.id}</code></td>
+          <td>${j.mode} / ${j.model}</td>
+          <td title="${escapeHtml(j.prompt)}">${escapeHtml(j.prompt.slice(0, 60))}${j.prompt.length > 60 ? '...' : ''}
+            ${j.error_message ? `<div class="muted" style="color:#f87171">${escapeHtml(j.error_message)}</div>` : ''}
+          </td>
+          <td><span class="status-badge st-${j.status}">${j.status}</span></td>
+          <td>${j.progress}%</td>
+          <td>
+            ${['queued','polling'].includes(j.status) ? `<button class="danger" onclick="cancelJob('${j.id}')">取消</button>` : ''}
+            ${j.status === 'uncertain' ? `<button onclick="reconcileJob('${j.id}')">对账</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
+    async function cancelJob(id) { await api('/api/jobs/' + id + '/cancel', { method: 'POST' }); loadJobs(); }
+    async function reconcileJob(id) { try { await api('/api/jobs/' + id + '/reconcile', { method: 'POST' }); loadJobs(); } catch (e) { alert(e.message); } }
+    async function loadAssets() {
+      const q = encodeURIComponent(document.getElementById('assetSearch').value.trim());
+      const mode = document.getElementById('assetMode').value;
+      const { assets } = await api(`/api/assets?q=${q}&mode=${mode}&limit=60`);
+      const grid = document.getElementById('galleryGrid');
+      if (!assets.length) { grid.innerHTML = '<div class="muted">暂无本地资产</div>'; return; }
+      grid.innerHTML = assets.map(a => `
+        <div class="asset-card">
+          ${a.mode === 'video' ? `<video class="asset-media" src="${a.preview_url}" controls preload="metadata"></video>` : `<img class="asset-media" src="${a.preview_url}" loading="lazy" />`}
+          <div class="asset-body">
+            <div><strong>${a.id}</strong> · <span class="muted">${a.mode} / ${a.aspect_ratio}</span></div>
+            <div class="muted">${escapeHtml(a.prompt)}</div>
+            <div class="row">
+              <button onclick="copyText('${escapeJs(a.file_path)}')">复制路径</button>
+              <button onclick="useAsRef('${a.id}')">设为参考图</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+    function useAsRef(assetId) {
+      document.getElementById('refInput').value = assetId;
+      document.getElementById('modeSelect').value = 'video';
+      switchTab('studio', document.querySelector('[data-tab="studio"]'));
+    }
+    async function loadAdapterAndCaptures() {
+      const { adapter, captures } = await api('/api/adapter');
+      document.getElementById('adapterEditor').value = JSON.stringify(adapter, null, 2);
+      const list = document.getElementById('capturesList');
+      if (!captures.length) {
+        list.innerHTML = '<div class="muted">暂无捕获记录。点击右上角“开启录制”后，在 flow.google.com 手动点一次生成即可捕获。</div>';
+        return;
+      }
+      list.innerHTML = captures.map(c => `
+        <div class="card" style="background:var(--panel-2); margin-bottom:10px;">
+          <div class="row" style="justify-content:space-between;">
+            <div><strong>${c.method}</strong> <code>${escapeHtml(c.url)}</code> <span class="pill">${c.detected_kind}</span></div>
+            <div class="row">
+              <button onclick="applyCapture('${c.id}', 'image')">设为生图接口</button>
+              <button onclick="applyCapture('${c.id}', 'video')">设为生视频接口</button>
+              <button onclick="applyCapture('${c.id}', 'poll')">设为轮询接口</button>
+              <button onclick="applyCapture('${c.id}', 'history')">设为历史对账</button>
+            </div>
+          </div>
+          <pre>${escapeHtml(JSON.stringify(c.body, null, 2) || '(empty body)')}</pre>
+        </div>
+      `).join('');
+    }
+    async function toggleCapture() { try { await api('/api/capture/toggle', { method: 'POST', body: JSON.stringify({ enabled: !captureEnabled }) }); await loadStatus(); } catch (e) { alert(e.message); } }
+    async function clearCaptures() { await api('/api/capture/clear', { method: 'POST' }); loadAdapterAndCaptures(); }
+    async function applyCapture(captureId, slot) {
+      const promptSample = document.getElementById('promptSampleInput').value.trim();
+      await api('/api/capture/apply', { method: 'POST', body: JSON.stringify({ captureId, slot, promptSample }) });
+      await loadStatus();
+      await loadAdapterAndCaptures();
+      alert(`已成功应用为 ${slot} 接口！`);
+    }
+    async function saveRawAdapter() {
+      try {
+        const parsed = JSON.parse(document.getElementById('adapterEditor').value);
+        await api('/api/adapter', { method: 'PUT', body: JSON.stringify(parsed) });
+        await loadStatus();
+        alert('Adapter 已热更新保存');
+      } catch (e) {
+        alert('保存失败：' + e.message);
+      }
+    }
+    function copyText(txt) { navigator.clipboard.writeText(txt); }
+    function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    function escapeJs(s) { return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+    function refreshAll() { loadStatus(); loadJobs(); }
+    const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${wsProto}://${location.host}/ws/ui`);
+    ws.onmessage = () => { loadStatus(); loadJobs(); };
+    refreshAll();
+    setInterval(loadStatus, 10000);
+  </script>
+</body>
+</html>

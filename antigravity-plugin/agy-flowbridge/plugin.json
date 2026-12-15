@@ -1,0 +1,12 @@
+{
+  "name": "agy-flowbridge",
+  "displayName": "FlowBridge (Google Flow Media Studio)",
+  "version": "0.1.0",
+  "description": "Zero-Playwright Google Flow bridge for Antigravity: reuse your logged-in Chrome tab via MV3 extension, run SQLite-backed async image/video queues with anti-overspend protection, preview local assets, and control everything through 4 focused MCP tools.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check FlowBridge status and verify my Chrome extension and Google Flow tab are ready",
+    "Generate a cinematic cyberpunk keyframe image (0 credits), then animate it into a 16:9 video using the generated asset_id",
+    "Dry-run a veo-3.1-fast video prompt to estimate credits before submitting"
+  ]
+}
