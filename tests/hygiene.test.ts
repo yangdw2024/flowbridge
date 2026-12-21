@@ -76,10 +76,17 @@ describe("AGENTS.md red-line hygiene gates", () => {
     }
   });
 
-  it("registers exactly 4 focused MCP tools in packages/cli/src/mcpServer.ts", () => {
+  it("registers exactly 6 orthogonal MCP tools in packages/cli/src/mcpServer.ts", () => {
     const mcpSrc = fs.readFileSync(path.join(REPO_ROOT, "packages/cli/src/mcpServer.ts"), "utf-8");
     const toolMatches = Array.from(mcpSrc.matchAll(/server\.tool\(\s*"([^"]+)"/g)).map((m) => m[1]);
-    expect(toolMatches).toEqual(["flow_status", "flow_generate", "flow_job", "flow_assets"]);
+    expect(toolMatches).toEqual([
+      "flow_status",
+      "flow_generate",
+      "flow_batch",
+      "flow_job",
+      "flow_assets",
+      "flow_reconcile",
+    ]);
   });
 
   it("outputs valid Windows-safe JSON from CLI mcp-config command", () => {

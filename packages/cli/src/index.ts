@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -9,10 +10,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function printHelp() {
   console.log(`
-FlowBridge CLI (v0.1.2)
+FlowBridge CLI (v0.2.0)
 
 Usage:
-  flowbridge mcp [--no-spend]             Start 4-tool MCP Server (stdio) for Antigravity / Gemini
+  flowbridge mcp [--no-spend]             Start 6-tool MCP Server (stdio) for Antigravity / Gemini
   flowbridge status                       Show daemon, Chrome extension, Flow tab & queue status
   flowbridge gen "<prompt>" [options]     Generate image or video via local daemon
       --mode image|video                  Default: image
@@ -21,7 +22,10 @@ Usage:
       --ref <asset_id_or_path>            Reference image (repeatable)
       --dry-run                           Estimate credits without calling Flow
       --no-wait                           Return job_id immediately
+  flowbridge daemon [--port <n>] [--no-spend]
+                                          Run local daemon in foreground
   flowbridge ui                           Open local Web preview & calibration dashboard
+  flowbridge --version                    Print CLI version
   flowbridge mcp-config [--no-spend]      Print ready-to-paste Antigravity mcp_config.json snippet
 `);
 }
@@ -33,6 +37,27 @@ async function main() {
 
   if (!cmd || cmd === "-h" || cmd === "--help") {
     printHelp();
+    return;
+  }
+
+  if (cmd === "-v" || cmd === "--version" || cmd === "version") {
+    console.log("0.2.0");
+    return;
+  }
+
+  if (cmd === "daemon") {
+    const passArgs = args.slice(1);
+    const compiledDaemon = path.resolve(__dirname, "../../daemon/src/index.js");
+    const childArgs = fs.existsSync(compiledDaemon)
+      ? [compiledDaemon, ...passArgs]
+      : [path.resolve(__dirname, "../../../node_modules/tsx/dist/cli.mjs"), path.resolve(__dirname, "../../daemon/src/index.ts"), ...passArgs];
+    const child = spawn(process.execPath, childArgs, { stdio: "inherit" });
+    await new Promise<void>((resolve) => {
+      child.on("exit", (code) => {
+        process.exitCode = code ?? 0;
+        resolve();
+      });
+    });
     return;
   }
 

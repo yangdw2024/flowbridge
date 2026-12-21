@@ -3,318 +3,949 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FlowBridge Studio — Local Queue & Asset Preview</title>
+  <title>FlowBridge Studio v0.2 — AI 导演本地抽卡与分镜工作台</title>
   <style>
     :root {
-      --bg: #0f1117; --panel: #171a23; --panel-2: #1f2430; --border: #2a3040;
-      --text: #e6eaf2; --muted: #8b95ab; --accent: #5b8cff;
-      --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+      --bg: #090c12;
+      --panel: #111622;
+      --panel-2: #171e2e;
+      --panel-3: #1e273b;
+      --border: #243047;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --muted: #8b9bb4;
+      --accent: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.28);
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
-    header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
-    .brand { font-weight: 700; font-size: 18px; display: flex; align-items: center; gap: 10px; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
-    .dot.ok { background: var(--green); }
-    .dot.warn { background: var(--amber); }
-    .tabs { display: flex; gap: 8px; }
-    button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 13px; cursor: pointer; font-size: 13px; }
-    button:hover { border-color: var(--accent); }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13.5px; line-height: 1.5; }
+    button { font-family: inherit; font-size: 12.5px; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 6px 11px; cursor: pointer; transition: all 0.14s ease; display: inline-flex; align-items: center; gap: 6px; }
+    button:hover { border-color: var(--accent); background: var(--panel-3); }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    button.danger { border-color: var(--red); color: #fca5a5; }
-    button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-    main { max-width: 1280px; margin: 0 auto; padding: 20px 24px; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
-    input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit; }
-    textarea { width: 100%; min-height: 76px; resize: vertical; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 500; }
-    .status-badge { font-size: 11px; padding: 2px 8px; border-radius: 6px; font-weight: 600; text-transform: uppercase; }
-    .st-done { background: rgba(34,197,94,0.16); color: #4ade80; }
-    .st-queued, .st-submitting, .st-polling, .st-downloading { background: rgba(91,140,255,0.18); color: #93c5fd; }
-    .st-uncertain { background: rgba(245,158,11,0.18); color: #fbbf24; }
-    .st-failed, .st-cancelled { background: rgba(239,68,68,0.18); color: #f87171; }
-    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
-    .asset-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
-    .asset-media { width: 100%; aspect-ratio: 16/9; background: #000; object-fit: cover; display: block; }
-    .asset-body { padding: 12px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
-    .muted { color: var(--muted); font-size: 12px; }
-    pre { background: #0a0c10; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; max-height: 320px; }
-    .hidden { display: none; }
+    button.primary:hover { background: #2563eb; }
+    button.emerald { background: rgba(16, 185, 129, 0.14); border-color: var(--emerald); color: #6ee7b7; }
+    button.danger { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+    button.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    button.sm { padding: 4px 8px; font-size: 11.5px; border-radius: 5px; }
+    input, select, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-family: inherit; font-size: 13px; outline: none; }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
+    textarea { resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.55; }
+    code, .mono { font-family: var(--mono); }
+
+    .topbar { height: 54px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 18px; background: var(--panel); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 30; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+    .brand-badge { font-family: var(--mono); font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(59, 130, 246, 0.16); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.35); }
+    .nav-tabs { display: flex; gap: 6px; background: var(--bg); padding: 4px; border-radius: 9px; border: 1px solid var(--border); }
+    .nav-tabs button { border: none; background: transparent; color: var(--muted); padding: 5px 12px; }
+    .nav-tabs button.active { background: var(--panel-3); color: var(--text); }
+    .status-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 4px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text-2); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); flex-shrink: 0; }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.6); }
+    .dot.warn { background: var(--amber); }
+
+    .pairing-banner { display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; background: rgba(59, 130, 246, 0.14); border-bottom: 1px solid var(--accent); font-size: 13px; }
+    .pairing-banner.show { display: flex; }
+
+    .view { display: none; height: calc(100vh - 54px); overflow: hidden; }
+    .view.active { display: block; }
+    .view.scroll { overflow-y: auto; padding: 20px 24px; }
+
+    .studio-grid { display: grid; grid-template-columns: 268px minmax(0, 1fr) 330px; height: 100%; }
+    .pane { height: 100%; overflow-y: auto; border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+    .pane:last-child { border-right: none; }
+    .pane-head { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--panel); position: sticky; top: 0; z-index: 5; }
+    .pane-title { font-weight: 700; font-size: 12.5px; color: var(--text-2); letter-spacing: 0.02em; }
+    .pane-body { padding: 12px 14px; flex: 1; }
+
+    .shot-item { padding: 10px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); margin-bottom: 8px; cursor: pointer; transition: all 0.14s ease; }
+    .shot-item:hover { border-color: var(--border-strong); background: var(--panel-2); }
+    .shot-item.selected { border-color: var(--accent); background: rgba(59, 130, 246, 0.1); box-shadow: inset 3px 0 0 var(--accent); }
+    .shot-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+    .shot-id { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); }
+    .shot-meta { font-size: 11px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+    .shot-prompt { font-size: 12px; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .badge { font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--panel-3); color: var(--text-2); }
+    .badge.hero { background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.45); }
+    .badge.done { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .badge.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .badge.err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+
+    .gacha-stage { background: #07090e; }
+    .gacha-toolbar { padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .kbd-hints { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+    .kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--border-strong); color: var(--text); }
+    .gacha-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 16px; }
+    .gacha-card { background: var(--panel); border: 2px solid var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; transition: all 0.16s ease; position: relative; }
+    .gacha-card.hero { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 24px var(--accent-glow); }
+    .gacha-card.rejected { opacity: 0.38; border-style: dashed; }
+    .gacha-media { position: relative; background: #05070b; aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .gacha-media img, .gacha-media video { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .slot-num { position: absolute; top: 8px; left: 8px; font-family: var(--mono); font-size: 11.5px; font-weight: 700; padding: 2px 7px; border-radius: 5px; background: rgba(9, 12, 18, 0.82); border: 1px solid var(--border-strong); color: var(--text); }
+    .hero-ribbon { position: absolute; top: 8px; right: 8px; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 5px; background: var(--accent); color: #fff; }
+    .gacha-foot { padding: 9px 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; border-top: 1px solid var(--border); background: var(--panel); }
+    .empty-state { padding: 64px 24px; text-align: center; color: var(--muted); }
+
+    .field { margin-bottom: 12px; }
+    .field label { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .seg.two { grid-template-columns: repeat(2, 1fr); }
+    .seg button { justify-content: center; }
+    .ref-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 11px; padding: 3px 7px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text-2); }
+    .chip button { padding: 0 3px; border: none; background: transparent; color: var(--muted); font-size: 12px; }
+    .budget-box { padding: 10px 12px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--border); margin: 12px 0; display: flex; justify-content: space-between; align-items: center; }
+
+    .container { max-width: 1160px; margin: 0 auto; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-family: var(--mono); font-size: 11.5px; font-weight: 600; }
+    .progress-track { width: 90px; height: 6px; background: var(--panel-3); border-radius: 999px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--accent); }
+
+    .toast { position: fixed; bottom: 18px; right: 18px; padding: 10px 14px; border-radius: 8px; background: var(--panel-3); border: 1px solid var(--accent); color: var(--text); font-size: 12.5px; z-index: 90; opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.18s ease; max-width: 420px; }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 1100px) {
+      .studio-grid { grid-template-columns: 220px minmax(0, 1fr) 290px; }
+    }
+    @media (max-width: 860px) {
+      .studio-grid { grid-template-columns: 1fr; height: auto; }
+      .view { height: auto; overflow: visible; }
+      .pane { height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .gacha-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
-  <header>
+  <header class="topbar">
     <div class="brand">
-      <span>FlowBridge</span>
-      <span class="pill" id="extPill"><span class="dot" id="extDot"></span><span id="extText">Extension Offline</span></span>
-      <span class="pill" id="tabPill"><span class="dot" id="tabDot"></span><span id="tabText">No Flow Tab</span></span>
-      <span class="pill" id="adapterPill"><span class="dot" id="adapterDot"></span><span id="adapterText">Adapter Uncalibrated</span></span>
+      <span>FlowBridge Studio</span>
+      <span class="brand-badge" id="verBadge">v0.2.0</span>
     </div>
-    <div class="row">
-      <button id="noSpendBtn" onclick="toggleNoSpend()">No-Spend: OFF</button>
-      <div class="tabs">
-        <button class="active" data-tab="studio" onclick="switchTab('studio', this)">生成与队列</button>
-        <button data-tab="gallery" onclick="switchTab('gallery', this)">本地资产库</button>
-        <button data-tab="calibrate" onclick="switchTab('calibrate', this)">接口自校准</button>
-      </div>
+
+    <nav class="nav-tabs">
+      <button class="active" data-tab="studio">抽卡工作台 Studio</button>
+      <button data-tab="batch">批量剧本 Batch</button>
+      <button data-tab="queue">任务队列 Queue</button>
+      <button data-tab="adapter">接口自校准 Adapter</button>
+    </nav>
+
+    <div class="status-bar">
+      <span class="pill"><span class="dot" id="dotDaemon"></span>Daemon</span>
+      <span class="pill"><span class="dot" id="dotExt"></span>MV3 扩展</span>
+      <span class="pill"><span class="dot" id="dotFlow"></span>Flow 登录</span>
+      <span class="pill"><span class="dot" id="dotAdapter"></span>Adapter</span>
+      <button id="btnNoSpend" class="sm">只生图锁: 关</button>
     </div>
   </header>
-  <main>
-    <section id="tab-studio">
+
+  <div class="pairing-banner" id="pairingBanner">
+    <div>Chrome 扩展请求一键配对，核对短码：<strong class="mono" id="pairingCode">------</strong></div>
+    <div style="display:flex;gap:8px;">
+      <button class="primary sm" id="btnApprovePairing">允许配对</button>
+    </div>
+  </div>
+
+  <section class="view active" id="view-studio">
+    <div class="studio-grid">
+      <aside class="pane">
+        <div class="pane-head">
+          <span class="pane-title">分镜故事板 STORYBOARD</span>
+          <button class="sm" id="btnExportConcat" title="导出当前项目正选卡 FFmpeg concat.txt">导出拼接</button>
+        </div>
+        <div class="pane-body">
+          <div class="field">
+            <select id="projectFilter"><option value="">全部项目</option></select>
+          </div>
+          <div class="field" style="display:flex;gap:6px;">
+            <button class="sm active" id="filterAll" style="flex:1;justify-content:center;">全部素材</button>
+            <button class="sm" id="filterHero" style="flex:1;justify-content:center;">仅正选卡</button>
+          </div>
+          <div id="shotList"></div>
+        </div>
+      </aside>
+
+      <main class="pane gacha-stage">
+        <div class="gacha-toolbar">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong id="activeShotTitle">选择一个分镜开始抽卡对比</strong>
+            <span class="badge" id="activeShotCount">0 张</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button class="sm" id="btnSyncPlay">同步播放/暂停</button>
+            <button class="sm" id="btnSyncMute">静音: 开</button>
+            <button class="sm primary" id="btnRerollShot">原参数再抽 4 张 (R)</button>
+          </div>
+        </div>
+        <div style="padding:8px 16px;border-bottom:1px solid var(--border);background:rgba(17,22,34,0.65);">
+          <div class="kbd-hints">
+            <span><span class="kbd">1</span>–<span class="kbd">4</span> 设为正选卡</span>
+            <span><span class="kbd">X</span> 淘汰当前焦卡片</span>
+            <span><span class="kbd">Space</span> 同步播放/暂停</span>
+            <span><span class="kbd">←</span> <span class="kbd">→</span> 切换分镜</span>
+          </div>
+        </div>
+        <div class="pane-body" style="padding:0;">
+          <div id="gachaGrid" class="gacha-grid"></div>
+        </div>
+      </main>
+
+      <aside class="pane">
+        <div class="pane-head">
+          <span class="pane-title">导演控制台 COMPOSER</span>
+          <span class="badge" id="composerCreditsBadge">0 积分</span>
+        </div>
+        <div class="pane-body">
+          <div class="field">
+            <label>生成模式</label>
+            <div class="seg two">
+              <button class="active" data-mode="image">图片 (0 积分)</button>
+              <button data-mode="video">视频 (扣积分)</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>模型预设</label>
+            <select id="compModel">
+              <option value="nano-banana-3">Nano Banana 3 (0 积分关键帧)</option>
+              <option value="nano-banana">Nano Banana</option>
+              <option value="imagen">Imagen</option>
+              <option value="omni-1.2-flash">Omni 1.2 Flash (60 积分/条)</option>
+              <option value="veo-3.1-lite">Veo 3.1 Lite (10 积分/条)</option>
+              <option value="veo-3.1-fast">Veo 3.1 Fast (20 积分/条)</option>
+              <option value="veo-3.1-quality">Veo 3.1 Quality (100 积分/条)</option>
+              <option value="auto">Auto</option>
+            </select>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="field">
+              <label>画面比例</label>
+              <select id="compRatio">
+                <option value="9:16">9:16 竖屏</option>
+                <option value="16:9">16:9 横屏</option>
+                <option value="1:1">1:1 方形</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>抽卡张数</label>
+              <div class="seg" id="countSeg">
+                <button data-count="1">1×</button>
+                <button data-count="2">2×</button>
+                <button class="active" data-count="4">4×</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div class="field">
+              <label>项目名</label>
+              <input id="compProject" placeholder="如 山海纪元_PV" />
+            </div>
+            <div class="field">
+              <label>镜号 Shot ID</label>
+              <input id="compShot" placeholder="如 shot-01" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>视觉提示词 Prompt</label>
+            <textarea id="compPrompt" rows="5" placeholder="输入英文或中文提示词..."></textarea>
+          </div>
+
+          <div class="field">
+            <label>首尾帧与参考锚点（点击左侧抽卡图自动带入）</label>
+            <div class="ref-chips" id="refChips"></div>
+          </div>
+
+          <div class="budget-box">
+            <div>
+              <div style="font-size:11.5px;color:var(--muted);">本次预计消耗</div>
+              <strong class="mono" style="font-size:15px;" id="budgetText">0 credits</strong>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="sm" id="btnDryRun">Dry-Run</button>
+              <button class="primary sm" id="btnSubmitGen">入队生成</button>
+            </div>
+          </div>
+          <pre id="dryRunOutput" class="mono" style="display:none;background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:8px;font-size:11px;overflow:auto;max-height:150px;"></pre>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="view scroll" id="view-batch">
+    <div class="container">
       <div class="card">
-        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-          <strong>快速发起测试任务</strong>
-          <span class="muted" id="refHint"></span>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <div>
+            <strong style="font-size:15px;">批量分镜剧本编排（支持 Dry-Run 预算闸门与断点续跑）</strong>
+            <div style="font-size:12px;color:var(--muted);">粘贴标准 JSON 分镜清单，一键按每镜 4 抽卡入队；建议先用 0 积分 <code>nano-banana-3</code> 抽关键帧定稿。</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="btnLoadSampleBatch">载入《山海纪元》9 镜×4 示例</button>
+            <button id="btnBatchDryRun">预演预算 (Dry-Run)</button>
+            <button class="primary" id="btnBatchRun">确认并提交批次</button>
+          </div>
         </div>
-        <textarea id="promptInput" placeholder="输入生图或生视频 Prompt，例如：A cyberpunk cat walking through rain-slicked neon alleys in Tokyo, cinematic 4k"></textarea>
-        <div class="row" style="margin-top: 10px;">
-          <select id="modeSelect">
-            <option value="image">图片 (Image · 0 积分)</option>
-            <option value="video">视频 (Video · 消耗积分)</option>
-          </select>
-          <select id="modelSelect">
-            <option value="auto">Model: auto</option>
-            <option value="imagen">imagen</option>
-            <option value="veo-3.1-fast">veo-3.1-fast</option>
-            <option value="veo-3.1-quality">veo-3.1-quality</option>
-          </select>
-          <select id="ratioSelect">
-            <option value="16:9">16:9</option>
-            <option value="9:16">9:16</option>
-            <option value="1:1">1:1</option>
-          </select>
-          <input id="refInput" placeholder="可选参考图 asset_id 或本地路径" style="flex:1; min-width:220px;" />
-          <button onclick="submitGen(true)">Dry Run 预估</button>
-          <button class="primary" onclick="submitGen(false)">加入队列</button>
-        </div>
-        <div id="genMsg" class="muted" style="margin-top: 8px;"></div>
+        <textarea id="batchJsonInput" rows="14" placeholder='{"project_name":"my-film","shots":[...]}'></textarea>
+        <pre id="batchResultBox" class="mono" style="display:none;margin-top:12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;font-size:11.5px;overflow:auto;max-height:220px;"></pre>
       </div>
+
       <div class="card">
-        <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-          <strong>任务队列（SQLite 持久化 · 断电防误扣）</strong>
-          <button onclick="refreshAll()">刷新</button>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <strong>历史批次记录</strong>
+          <button class="sm" id="btnRefreshBatches">刷新</button>
         </div>
         <table>
-          <thead>
-            <tr><th>Job ID</th><th>类型 / 模型</th><th>Prompt</th><th>状态</th><th>进度</th><th>操作</th></tr>
-          </thead>
-          <tbody id="jobsBody"></tbody>
+          <thead><tr><th>Batch ID</th><th>项目名</th><th>分镜 / 总版本</th><th>预估积分</th><th>创建时间</th></tr></thead>
+          <tbody id="batchTableBody"></tbody>
         </table>
       </div>
-    </section>
-    <section id="tab-gallery" class="hidden">
-      <div class="card row">
-        <input id="assetSearch" placeholder="按 Prompt / ID / Tag 搜索..." style="flex:1" oninput="loadAssets()" />
-        <select id="assetMode" onchange="loadAssets()">
-          <option value="">全部类型</option>
-          <option value="image">仅图片</option>
-          <option value="video">仅视频</option>
-        </select>
-      </div>
-      <div class="gallery" id="galleryGrid"></div>
-    </section>
-    <section id="tab-calibrate" class="hidden">
+    </div>
+  </section>
+
+  <section class="view scroll" id="view-queue">
+    <div class="container">
       <div class="card">
-        <div class="row" style="justify-content: space-between;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px;">
           <div>
-            <strong>Google Flow 接口录像自校准</strong>
-            <p class="muted" style="margin: 4px 0 0;">
-              1) 点击右侧“开启录制”；2) 在 Chrome 的 Flow 页面手动点一次生图或生视频；3) 在下方选中捕获的请求，一键应用到 Adapter。
-            </p>
+            <strong style="font-size:15px;">异步任务队列与防双扣账本</strong>
+            <div style="font-size:12px;color:var(--muted);">提交期断连的任务会自动标为 <code>uncertain</code>，绝不自动重试；使用对账回收远端已生成资产。</div>
           </div>
-          <div class="row">
-            <button id="captureBtn" class="primary" onclick="toggleCapture()">开启录制</button>
-            <button onclick="clearCaptures()">清空列表</button>
+          <div style="display:flex;gap:8px;">
+            <button class="emerald" id="btnReconcileAll">一键对账全部 Uncertain</button>
+            <button id="btnRefreshQueue">刷新队列</button>
           </div>
         </div>
+        <table>
+          <thead><tr><th>Job / Shot</th><th>模式 / 模型 / 张数</th><th>状态 / 进度</th><th>扣费账本</th><th>建议操作</th><th>操作</th></tr></thead>
+          <tbody id="queueTableBody"></tbody>
+        </table>
       </div>
+    </div>
+  </section>
+
+  <section class="view scroll" id="view-adapter">
+    <div class="container">
       <div class="card">
-        <div class="row" style="margin-bottom: 10px;">
-          <strong>已捕获的 Flow API 请求</strong>
-          <input id="promptSampleInput" placeholder="输入你刚才测试用的 Prompt（用于自动替换为 {{prompt}} 模板）" style="flex:1; min-width:300px;" />
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div>
+            <strong style="font-size:15px;">接口热适配与 10 秒抓包自校准</strong>
+            <div style="font-size:12px;color:var(--muted);">Google Flow 改版时无需等待发版：开启录制后在 Flow 手动点一次生成，回到这里设为接口即可热更新。</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="primary" id="btnToggleCapture">开启抓包录制</button>
+            <button id="btnClearCaptures">清空捕获</button>
+          </div>
         </div>
-        <div id="capturesList" class="muted">暂无捕获记录</div>
-      </div>
-      <div class="card">
-        <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
-          <strong>当前生效的 adapter.json（支持手动微调并热更新）</strong>
-          <button class="primary" onclick="saveRawAdapter()">保存 Adapter</button>
+        <div class="field" style="max-width:420px;">
+          <label>测试 Prompt（用于自动替换为 <code>{{prompt}}</code> 模板变量）</label>
+          <input id="capturePromptSample" placeholder="填入你刚才在 Flow 里输入的测试提示词" />
         </div>
-        <textarea id="adapterEditor" style="min-height: 240px; font-family: monospace;"></textarea>
+        <table>
+          <thead><tr><th>捕获时间</th><th>推断类型</th><th>方法 / URL</th><th>状态码</th><th>应用到适配器</th></tr></thead>
+          <tbody id="captureTableBody"></tbody>
+        </table>
       </div>
-    </section>
-  </main>
+    </div>
+  </section>
+
+  <div class="toast" id="toast"></div>
+
   <script>
-    let currentStatus = null;
-    let captureEnabled = false;
-    function switchTab(name, btn) {
-      document.querySelectorAll('main > section').forEach(s => s.classList.add('hidden'));
-      document.getElementById('tab-' + name).classList.remove('hidden');
-      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      if (name === 'gallery') loadAssets();
-      if (name === 'calibrate') loadAdapterAndCaptures();
+    const state = {
+      status: null,
+      assets: [],
+      jobs: [],
+      batches: [],
+      captures: [],
+      selectedProject: "",
+      heroOnly: false,
+      selectedShotKey: null,
+      focusedVariantIdx: 0,
+      syncMuted: true,
+      mode: "image",
+      count: 4,
+      startFrame: null,
+      endFrame: null,
+      charRefs: [],
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 3200);
     }
-    async function api(path, opts = {}) {
-      const res = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+
+    async function api(url, opts) {
+      const resp = await fetch(url, {
+        headers: { "content-type": "application/json" },
+        ...opts,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
       return data;
     }
-    async function loadStatus() {
-      const st = await api('/api/status');
-      currentStatus = st;
-      captureEnabled = Boolean(st.captureEnabled);
-      const extOk = st.extension.connected;
-      document.getElementById('extDot').className = 'dot ' + (extOk ? 'ok' : '');
-      document.getElementById('extText').textContent = extOk ? 'Chrome Extension Online' : 'Extension Offline';
-      const loggedInTab = (st.flowTabs || []).find(t => t.loggedIn) || (st.flowTabs || [])[0];
-      document.getElementById('tabDot').className = 'dot ' + (loggedInTab?.loggedIn ? 'ok' : loggedInTab ? 'warn' : '');
-      document.getElementById('tabText').textContent = loggedInTab ? (loggedInTab.loggedIn ? 'Flow Logged In' : 'Flow Tab Open (Check Login)') : 'No Flow Tab';
-      document.getElementById('adapterDot').className = 'dot ' + (st.adapter.configured ? 'ok' : 'warn');
-      document.getElementById('adapterText').textContent = st.adapter.configured ? 'Adapter Ready' : 'Adapter Needs Calibration';
-      const nsBtn = document.getElementById('noSpendBtn');
-      nsBtn.textContent = st.daemon.noSpend ? 'No-Spend: ON (安全锁)' : 'No-Spend: OFF';
-      nsBtn.className = st.daemon.noSpend ? 'primary' : '';
-      const capBtn = document.getElementById('captureBtn');
-      if (capBtn) {
-        capBtn.textContent = captureEnabled ? '停止录制 (Recording...)' : '开启录制';
-        capBtn.className = captureEnabled ? 'danger' : 'primary';
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function estimateLocalCredits() {
+      if (state.mode === "image") return 0;
+      const m = $("compModel").value;
+      const per = m === "veo-3.1-quality" ? 100 : m === "omni-1.2-flash" ? 60 : m === "veo-3.1-lite" ? 10 : 20;
+      return per * state.count;
+    }
+
+    function updateBudgetDisplay() {
+      const est = estimateLocalCredits();
+      $("budgetText").textContent = est + " credits";
+      $("composerCreditsBadge").textContent = est + " 积分";
+    }
+
+    function groupShots() {
+      const map = new Map();
+      const filtered = state.assets.filter((a) => {
+        if (state.selectedProject && a.project_name !== state.selectedProject) return false;
+        if (state.heroOnly && !a.hero_pick) return false;
+        return true;
+      });
+      for (const a of filtered) {
+        const key = (a.project_name ? a.project_name + "::" : "") + (a.shot_id || a.job_id);
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            project: a.project_name || "未分组",
+            shotId: a.shot_id || a.job_id.slice(0, 10),
+            prompt: a.prompt,
+            mode: a.mode,
+            model: a.model,
+            aspect_ratio: a.aspect_ratio,
+            assets: [],
+          });
+        }
+        map.get(key).assets.push(a);
+      }
+      for (const g of map.values()) {
+        g.assets.sort((a, b) => (a.variant_index || 0) - (b.variant_index || 0));
+      }
+      return Array.from(map.values());
+    }
+
+    function renderStatus() {
+      const s = state.status;
+      if (!s) return;
+      $("verBadge").textContent = "v" + (s.daemon?.version || "0.2.0");
+      $("dotDaemon").className = "dot ok";
+      $("dotExt").className = "dot " + (s.extension?.connected ? "ok" : "");
+      const hasLoggedTab = (s.flowTabs || []).some((t) => t.loggedIn);
+      $("dotFlow").className = "dot " + (hasLoggedTab ? "ok" : s.extension?.connected ? "warn" : "");
+      $("dotAdapter").className = "dot " + (s.adapter?.drifted ? "warn" : s.adapter?.configured ? "ok" : "warn");
+      const noSpend = Boolean(s.daemon?.noSpend);
+      $("btnNoSpend").textContent = noSpend ? "只生图锁: 开" : "只生图锁: 关";
+      $("btnNoSpend").className = noSpend ? "sm emerald" : "sm";
+      $("btnToggleCapture").textContent = s.captureEnabled ? "停止抓包录制" : "开启抓包录制";
+
+      if (s.pairing && !s.pairing.approved) {
+        $("pairingCode").textContent = s.pairing.code;
+        $("pairingBanner").classList.add("show");
+      } else {
+        $("pairingBanner").classList.remove("show");
       }
     }
-    async function toggleNoSpend() {
-      if (!currentStatus) return;
-      await api('/api/settings', { method: 'POST', body: JSON.stringify({ noSpend: !currentStatus.daemon.noSpend }) });
-      await loadStatus();
+
+    function renderProjects() {
+      const projects = Array.from(new Set(state.assets.map((a) => a.project_name).filter(Boolean)));
+      const sel = $("projectFilter");
+      const cur = state.selectedProject;
+      sel.innerHTML = '<option value="">全部项目 (' + state.assets.length + ')</option>' +
+        projects.map((p) => '<option value="' + escapeHtml(p) + '">' + escapeHtml(p) + '</option>').join("");
+      sel.value = cur;
     }
-    async function submitGen(dryRun) {
-      const msg = document.getElementById('genMsg');
-      msg.textContent = '提交中...';
-      try {
-        const refVal = document.getElementById('refInput').value.trim();
-        const body = {
-          mode: document.getElementById('modeSelect').value,
-          model: document.getElementById('modelSelect').value,
-          aspect_ratio: document.getElementById('ratioSelect').value,
-          prompt: document.getElementById('promptInput').value.trim(),
-          reference_images: refVal ? [refVal] : [],
-          wait: false,
-          dry_run: dryRun,
-        };
-        const res = await api('/api/generate', { method: 'POST', body: JSON.stringify(body) });
-        msg.textContent = dryRun
-          ? `预估结果：消耗约 ${res.estimated_credits} 积分${res.blocked_by_guard ? '（当前被 No-Spend 拦截）' : ''}`
-          : `已入队：${res.job.id}`;
-        loadJobs();
-      } catch (e) {
-        msg.textContent = '错误：' + e.message;
+
+    function renderStoryboardAndGacha() {
+      const groups = groupShots();
+      if (!state.selectedShotKey && groups.length > 0) {
+        state.selectedShotKey = groups[0].key;
       }
-    }
-    async function loadJobs() {
-      const { jobs } = await api('/api/jobs?limit=30');
-      const tbody = document.getElementById('jobsBody');
-      if (!jobs.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无任务</td></tr>';
+      if (state.selectedShotKey && !groups.some((g) => g.key === state.selectedShotKey)) {
+        state.selectedShotKey = groups[0]?.key || null;
+      }
+
+      const listEl = $("shotList");
+      if (groups.length === 0) {
+        listEl.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:18px 4px;">暂无已生成素材。你可以在右侧控制台发起生成，或切换到「批量剧本」一键跑 9 镜×4。</div>';
+      } else {
+        listEl.innerHTML = groups.map((g) => {
+          const hasHero = g.assets.some((a) => a.hero_pick);
+          const sel = g.key === state.selectedShotKey ? " selected" : "";
+          return '<div class="shot-item' + sel + '" data-shot-key="' + escapeHtml(g.key) + '">' +
+            '<div class="shot-top"><span class="shot-id">' + escapeHtml(g.shotId) + '</span>' +
+            '<span class="badge ' + (hasHero ? "hero" : "") + '">' + (hasHero ? "★ 已定稿" : g.assets.length + " 卡") + '</span></div>' +
+            '<div class="shot-prompt">' + escapeHtml(g.prompt) + '</div>' +
+            '<div class="shot-meta" style="margin-top:5px;"><span>' + escapeHtml(g.project) + '</span><span>·</span><span>' + escapeHtml(g.mode) + '</span></div>' +
+            '</div>';
+        }).join("");
+      }
+
+      const active = groups.find((g) => g.key === state.selectedShotKey);
+      const grid = $("gachaGrid");
+      if (!active) {
+        $("activeShotTitle").textContent = "等待素材入库";
+        $("activeShotCount").textContent = "0 张";
+        grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">尚无分镜素材。右侧直接输入 Prompt 抽 4 张，或前往「批量剧本」导入分镜表。</div>';
         return;
       }
-      tbody.innerHTML = jobs.map(j => `
-        <tr>
-          <td><code>${j.id}</code></td>
-          <td>${j.mode} / ${j.model}</td>
-          <td title="${escapeHtml(j.prompt)}">${escapeHtml(j.prompt.slice(0, 60))}${j.prompt.length > 60 ? '...' : ''}
-            ${j.error_message ? `<div class="muted" style="color:#f87171">${escapeHtml(j.error_message)}</div>` : ''}
-          </td>
-          <td><span class="status-badge st-${j.status}">${j.status}</span></td>
-          <td>${j.progress}%</td>
-          <td>
-            ${['queued','polling'].includes(j.status) ? `<button class="danger" onclick="cancelJob('${j.id}')">取消</button>` : ''}
-            ${j.status === 'uncertain' ? `<button onclick="reconcileJob('${j.id}')">对账</button>` : ''}
-          </td>
-        </tr>
-      `).join('');
+
+      $("activeShotTitle").textContent = active.project + " / " + active.shotId;
+      $("activeShotCount").textContent = active.assets.length + " 个版本";
+
+      grid.innerHTML = active.assets.slice(0, 4).map((a, idx) => {
+        const cls = "gacha-card" + (a.hero_pick ? " hero" : "") + (a.rejected ? " rejected" : "");
+        const mediaTag = a.mode === "video"
+          ? '<video src="' + escapeHtml(a.preview_url) + '" loop playsinline ' + (state.syncMuted ? "muted" : "") + ' autoplay></video>'
+          : '<img src="' + escapeHtml(a.preview_url) + '" alt="' + escapeHtml(a.id) + '" />';
+        return '<div class="' + cls + '" data-asset-id="' + escapeHtml(a.id) + '" data-idx="' + idx + '">' +
+          '<div class="gacha-media">' + mediaTag +
+          '<span class="slot-num">#' + (idx + 1) + '</span>' +
+          (a.hero_pick ? '<span class="hero-ribbon">★ HERO PICK</span>' : "") +
+          '</div>' +
+          '<div class="gacha-foot">' +
+            '<div style="display:flex;gap:5px;">' +
+              '<button class="sm ' + (a.hero_pick ? "primary" : "") + '" data-act="hero" data-id="' + escapeHtml(a.id) + '">★ 正选</button>' +
+              '<button class="sm danger" data-act="reject" data-id="' + escapeHtml(a.id) + '">淘汰</button>' +
+            '</div>' +
+            '<div style="display:flex;gap:5px;">' +
+              '<button class="sm" data-act="start" data-id="' + escapeHtml(a.id) + '">首帧</button>' +
+              '<button class="sm" data-act="end" data-id="' + escapeHtml(a.id) + '">尾帧</button>' +
+              '<button class="sm" data-act="ref" data-id="' + escapeHtml(a.id) + '">参考</button>' +
+              '<button class="sm" data-act="copy" data-path="' + escapeHtml(a.file_path) + '">路径</button>' +
+            '</div>' +
+          '</div></div>';
+      }).join("");
     }
-    async function cancelJob(id) { await api('/api/jobs/' + id + '/cancel', { method: 'POST' }); loadJobs(); }
-    async function reconcileJob(id) { try { await api('/api/jobs/' + id + '/reconcile', { method: 'POST' }); loadJobs(); } catch (e) { alert(e.message); } }
-    async function loadAssets() {
-      const q = encodeURIComponent(document.getElementById('assetSearch').value.trim());
-      const mode = document.getElementById('assetMode').value;
-      const { assets } = await api(`/api/assets?q=${q}&mode=${mode}&limit=60`);
-      const grid = document.getElementById('galleryGrid');
-      if (!assets.length) { grid.innerHTML = '<div class="muted">暂无本地资产</div>'; return; }
-      grid.innerHTML = assets.map(a => `
-        <div class="asset-card">
-          ${a.mode === 'video' ? `<video class="asset-media" src="${a.preview_url}" controls preload="metadata"></video>` : `<img class="asset-media" src="${a.preview_url}" loading="lazy" />`}
-          <div class="asset-body">
-            <div><strong>${a.id}</strong> · <span class="muted">${a.mode} / ${a.aspect_ratio}</span></div>
-            <div class="muted">${escapeHtml(a.prompt)}</div>
-            <div class="row">
-              <button onclick="copyText('${escapeJs(a.file_path)}')">复制路径</button>
-              <button onclick="useAsRef('${a.id}')">设为参考图</button>
-            </div>
-          </div>
-        </div>
-      `).join('');
+
+    function renderRefChips() {
+      const items = [];
+      if (state.startFrame) items.push({ label: "首帧: " + state.startFrame, type: "start" });
+      if (state.endFrame) items.push({ label: "尾帧: " + state.endFrame, type: "end" });
+      state.charRefs.forEach((id, i) => items.push({ label: "参考: " + id, type: "ref", idx: i }));
+      $("refChips").innerHTML = items.length === 0
+        ? '<span style="font-size:11.5px;color:var(--muted);">未绑定参考图</span>'
+        : items.map((c) => '<span class="chip">' + escapeHtml(c.label) +
+            '<button data-rm-type="' + c.type + '" data-rm-idx="' + (c.idx ?? "") + '">×</button></span>').join("");
     }
-    function useAsRef(assetId) {
-      document.getElementById('refInput').value = assetId;
-      document.getElementById('modeSelect').value = 'video';
-      switchTab('studio', document.querySelector('[data-tab="studio"]'));
+
+    function renderQueue() {
+      const tbody = $("queueTableBody");
+      tbody.innerHTML = state.jobs.map((j) => {
+        const badgeCls = j.status === "done" ? "done" : j.status === "uncertain" ? "warn" : j.status === "failed" ? "err" : "";
+        return '<tr>' +
+          '<td><div class="mono">' + escapeHtml(j.id) + '</div><div style="font-size:11.5px;color:var(--muted);">' + escapeHtml((j.project_name || "-") + " / " + (j.shot_id || "-")) + '</div></td>' +
+          '<td>' + escapeHtml(j.mode) + ' · ' + escapeHtml(j.model) + ' ×' + (j.count || 1) + '</td>' +
+          '<td><span class="badge ' + badgeCls + '">' + escapeHtml(j.status) + '</span><div class="progress-track" style="margin-top:5px;"><div class="progress-fill" style="width:' + (j.progress || 0) + '%;"></div></div></td>' +
+          '<td class="mono">charged: ' + escapeHtml(j.charged || "no") + '<br>est: ' + (j.estimated_credits || 0) + '</td>' +
+          '<td class="mono">' + escapeHtml(j.next_action || "none") + '</td>' +
+          '<td>' +
+            (j.status === "uncertain" ? '<button class="sm emerald" data-reconcile="' + escapeHtml(j.id) + '">对账</button> ' : "") +
+            (["queued", "polling"].includes(j.status) ? '<button class="sm danger" data-cancel="' + escapeHtml(j.id) + '">取消</button>' : "") +
+          '</td></tr>';
+      }).join("");
     }
-    async function loadAdapterAndCaptures() {
-      const { adapter, captures } = await api('/api/adapter');
-      document.getElementById('adapterEditor').value = JSON.stringify(adapter, null, 2);
-      const list = document.getElementById('capturesList');
-      if (!captures.length) {
-        list.innerHTML = '<div class="muted">暂无捕获记录。点击右上角“开启录制”后，在 flow.google.com 手动点一次生成即可捕获。</div>';
-        return;
-      }
-      list.innerHTML = captures.map(c => `
-        <div class="card" style="background:var(--panel-2); margin-bottom:10px;">
-          <div class="row" style="justify-content:space-between;">
-            <div><strong>${c.method}</strong> <code>${escapeHtml(c.url)}</code> <span class="pill">${c.detected_kind}</span></div>
-            <div class="row">
-              <button onclick="applyCapture('${c.id}', 'image')">设为生图接口</button>
-              <button onclick="applyCapture('${c.id}', 'video')">设为生视频接口</button>
-              <button onclick="applyCapture('${c.id}', 'poll')">设为轮询接口</button>
-              <button onclick="applyCapture('${c.id}', 'history')">设为历史对账</button>
-            </div>
-          </div>
-          <pre>${escapeHtml(JSON.stringify(c.body, null, 2) || '(empty body)')}</pre>
-        </div>
-      `).join('');
+
+    function renderBatches() {
+      $("batchTableBody").innerHTML = state.batches.map((b) =>
+        '<tr><td class="mono">' + escapeHtml(b.id) + '</td><td>' + escapeHtml(b.project_name) + '</td>' +
+        '<td class="mono">' + b.total_shots + ' 镜 / ' + b.total_variants + ' 版</td>' +
+        '<td class="mono">' + b.estimated_credits + '</td><td class="mono">' + escapeHtml(b.created_at) + '</td></tr>'
+      ).join("");
     }
-    async function toggleCapture() { try { await api('/api/capture/toggle', { method: 'POST', body: JSON.stringify({ enabled: !captureEnabled }) }); await loadStatus(); } catch (e) { alert(e.message); } }
-    async function clearCaptures() { await api('/api/capture/clear', { method: 'POST' }); loadAdapterAndCaptures(); }
-    async function applyCapture(captureId, slot) {
-      const promptSample = document.getElementById('promptSampleInput').value.trim();
-      await api('/api/capture/apply', { method: 'POST', body: JSON.stringify({ captureId, slot, promptSample }) });
-      await loadStatus();
-      await loadAdapterAndCaptures();
-      alert(`已成功应用为 ${slot} 接口！`);
+
+    function renderCaptures() {
+      $("captureTableBody").innerHTML = state.captures.map((c) =>
+        '<tr><td class="mono">' + escapeHtml(c.captured_at.slice(11, 19)) + '</td>' +
+        '<td><span class="badge">' + escapeHtml(c.detected_kind) + '</span></td>' +
+        '<td class="mono" style="word-break:break-all;max-width:420px;">' + escapeHtml(c.method + " " + c.url) + '</td>' +
+        '<td class="mono">' + escapeHtml(c.response_status ?? "-") + '</td>' +
+        '<td style="display:flex;gap:5px;flex-wrap:wrap;">' +
+          ["image", "video", "poll", "history"].map((slot) =>
+            '<button class="sm" data-apply-cap="' + escapeHtml(c.id) + '" data-slot="' + slot + '">设为 ' + slot + '</button>'
+          ).join("") +
+        '</td></tr>'
+      ).join("");
     }
-    async function saveRawAdapter() {
+
+    async function refreshAll() {
       try {
-        const parsed = JSON.parse(document.getElementById('adapterEditor').value);
-        await api('/api/adapter', { method: 'PUT', body: JSON.stringify(parsed) });
-        await loadStatus();
-        alert('Adapter 已热更新保存');
-      } catch (e) {
-        alert('保存失败：' + e.message);
+        const [st, ast, jb, bt, ad] = await Promise.all([
+          api("/api/status"),
+          api("/api/assets?limit=300"),
+          api("/api/jobs?limit=100"),
+          api("/api/batches?limit=50"),
+          api("/api/adapter"),
+        ]);
+        state.status = st;
+        state.assets = ast.assets || [];
+        state.jobs = jb.jobs || [];
+        state.batches = bt.batches || [];
+        state.captures = ad.captures || [];
+        renderStatus();
+        renderProjects();
+        renderStoryboardAndGacha();
+        renderQueue();
+        renderBatches();
+        renderCaptures();
+      } catch (err) {
+        showToast("刷新失败: " + err.message);
       }
     }
-    function copyText(txt) { navigator.clipboard.writeText(txt); }
-    function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
-    function escapeJs(s) { return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
-    function refreshAll() { loadStatus(); loadJobs(); }
-    const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${wsProto}://${location.host}/ws/ui`);
-    ws.onmessage = () => { loadStatus(); loadJobs(); };
-    refreshAll();
-    setInterval(loadStatus, 10000);
+
+    async function markAsset(id, patch) {
+      try {
+        await api("/api/assets/" + encodeURIComponent(id), {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        showToast(patch.hero_pick ? "已设为正选卡 ★" : "已归档淘汰");
+        await refreshAll();
+      } catch (err) {
+        showToast("更新失败: " + err.message);
+      }
+    }
+
+    document.querySelectorAll(".nav-tabs button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-tabs button").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+        $("view-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    document.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.mode = btn.dataset.mode;
+        document.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+        $("compModel").value = state.mode === "image" ? "nano-banana-3" : "omni-1.2-flash";
+        updateBudgetDisplay();
+      });
+    });
+
+    document.querySelectorAll("#countSeg button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.count = Number(btn.dataset.count);
+        document.querySelectorAll("#countSeg button").forEach((b) => b.classList.toggle("active", b === btn));
+        updateBudgetDisplay();
+      });
+    });
+
+    $("compModel").addEventListener("change", updateBudgetDisplay);
+
+    $("projectFilter").addEventListener("change", (e) => {
+      state.selectedProject = e.target.value;
+      state.selectedShotKey = null;
+      renderStoryboardAndGacha();
+    });
+
+    $("filterAll").addEventListener("click", () => {
+      state.heroOnly = false;
+      $("filterAll").classList.add("active");
+      $("filterHero").classList.remove("active");
+      renderStoryboardAndGacha();
+    });
+
+    $("filterHero").addEventListener("click", () => {
+      state.heroOnly = true;
+      $("filterHero").classList.add("active");
+      $("filterAll").classList.remove("active");
+      renderStoryboardAndGacha();
+    });
+
+    $("shotList").addEventListener("click", (e) => {
+      const item = e.target.closest(".shot-item");
+      if (!item) return;
+      state.selectedShotKey = item.dataset.shotKey;
+      renderStoryboardAndGacha();
+    });
+
+    $("gachaGrid").addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn) return;
+      const act = btn.dataset.act;
+      const id = btn.dataset.id;
+      if (act === "hero") await markAsset(id, { hero_pick: true });
+      else if (act === "reject") await markAsset(id, { rejected: true });
+      else if (act === "start") { state.startFrame = id; renderRefChips(); showToast("已绑定为首帧: " + id); }
+      else if (act === "end") { state.endFrame = id; renderRefChips(); showToast("已绑定为尾帧: " + id); }
+      else if (act === "ref") { if (!state.charRefs.includes(id)) state.charRefs.push(id); renderRefChips(); showToast("已加入角色/风格参考: " + id); }
+      else if (act === "copy") {
+        await navigator.clipboard.writeText(btn.dataset.path || "");
+        showToast("已复制本地路径");
+      }
+    });
+
+    $("refChips").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-rm-type]");
+      if (!btn) return;
+      const t = btn.dataset.rmType;
+      if (t === "start") state.startFrame = null;
+      else if (t === "end") state.endFrame = null;
+      else if (t === "ref") state.charRefs.splice(Number(btn.dataset.rmIdx), 1);
+      renderRefChips();
+    });
+
+    $("btnNoSpend").addEventListener("click", async () => {
+      const next = !Boolean(state.status?.daemon?.noSpend);
+      await api("/api/settings", { method: "POST", body: JSON.stringify({ noSpend: next }) });
+      showToast(next ? "已开启只生图安全锁（拦截视频扣费）" : "已关闭只生图安全锁");
+      await refreshAll();
+    });
+
+    $("btnApprovePairing").addEventListener("click", async () => {
+      const code = $("pairingCode").textContent.trim();
+      await api("/api/pairing/approve", { method: "POST", body: JSON.stringify({ code }) });
+      showToast("已批准扩展配对");
+      await refreshAll();
+    });
+
+    async function submitComposer(dryRun) {
+      const prompt = $("compPrompt").value.trim();
+      if (!prompt) { showToast("请先输入提示词 Prompt"); return; }
+      const payload = {
+        mode: state.mode,
+        prompt,
+        model: $("compModel").value,
+        aspect_ratio: $("compRatio").value,
+        count: state.count,
+        project_name: $("compProject").value.trim() || undefined,
+        shot_id: $("compShot").value.trim() || undefined,
+        start_frame: state.startFrame || undefined,
+        end_frame: state.endFrame || undefined,
+        character_refs: state.charRefs,
+        wait: false,
+        dry_run: dryRun,
+      };
+      try {
+        const res = await api("/api/generate", { method: "POST", body: JSON.stringify(payload) });
+        if (dryRun) {
+          $("dryRunOutput").style.display = "block";
+          $("dryRunOutput").textContent = JSON.stringify(res, null, 2);
+        } else {
+          $("dryRunOutput").style.display = "none";
+          showToast("已入队: " + (res.job?.id || "ok"));
+          await refreshAll();
+        }
+      } catch (err) {
+        showToast("提交失败: " + err.message);
+      }
+    }
+
+    $("btnDryRun").addEventListener("click", () => submitComposer(true));
+    $("btnSubmitGen").addEventListener("click", () => submitComposer(false));
+
+    $("btnRerollShot").addEventListener("click", async () => {
+      const active = groupShots().find((g) => g.key === state.selectedShotKey);
+      if (!active) { showToast("请先选择一个分镜"); return; }
+      $("compPrompt").value = active.prompt;
+      $("compProject").value = active.project === "未分组" ? "" : active.project;
+      $("compShot").value = active.shotId;
+      $("compRatio").value = active.aspect_ratio || "9:16";
+      state.count = 4;
+      await submitComposer(false);
+    });
+
+    $("btnExportConcat").addEventListener("click", async () => {
+      const proj = state.selectedProject || groupShots()[0]?.project;
+      if (!proj || proj === "未分组") { showToast("请先在下拉框选择一个项目"); return; }
+      try {
+        const res = await api("/api/projects/" + encodeURIComponent(proj) + "/export?hero_only=true");
+        if (!res.count) { showToast("该项目尚无正选卡（按 1-4 选定后再导出）"); return; }
+        await navigator.clipboard.writeText(res.concat_txt);
+        showToast("已复制 " + res.count + " 条正选卡的 FFmpeg concat.txt 到剪贴板");
+      } catch (err) {
+        showToast("导出失败: " + err.message);
+      }
+    });
+
+    $("btnSyncPlay").addEventListener("click", () => {
+      const vids = Array.from(document.querySelectorAll("#gachaGrid video"));
+      if (!vids.length) return;
+      const anyPaused = vids.some((v) => v.paused);
+      vids.forEach((v) => {
+        if (anyPaused) { v.currentTime = 0; v.play().catch(() => undefined); }
+        else v.pause();
+      });
+    });
+
+    $("btnSyncMute").addEventListener("click", () => {
+      state.syncMuted = !state.syncMuted;
+      $("btnSyncMute").textContent = state.syncMuted ? "静音: 开" : "静音: 关";
+      document.querySelectorAll("#gachaGrid video").forEach((v) => { v.muted = state.syncMuted; });
+    });
+
+    $("btnLoadSampleBatch").addEventListener("click", () => {
+      const sample = {
+        project_name: "山海纪元_45s概念先导片PV",
+        dry_run: true,
+        confirm_spend: false,
+        shots: [
+          { shot_id: "shot-01", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, Mariana Trench 10,000m abyss, colossal corroded bronze chains with glowing cyan ancient runes shattering in slow motion, extreme megalophobia, volumetric bioluminescent water, no text." },
+          { shot_id: "shot-02", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, 3-kilometer biomechanical Kunpeng leviathan breaching vertically from stormy black ocean into purple thunderclouds, glowing cyan bronze runes under wings, modern warships dwarfed below, no text." },
+          { shot_id: "shot-03", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, East Asian deep-sea engineer Lin Mo kneeling in rain-drenched basalt canyon, luminous golden bronze-rune veins igniting beneath his forearm as he catches a giant leviathan claw bare-handed, shockwave ring, no text." },
+          { shot_id: "shot-04", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, massive biological spirit-warp starship escorted by a juvenile leviathan breaking through the Kuiper Belt, looking back to reveal the entire Oort Cloud is a colossal cracked bronze seal shell enclosing the Solar System, no text." },
+          { shot_id: "shot-05", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, interstellar cultivation fleet near Proxima Centauri, thousands of glowing nano flying-sword arrays orbiting a jade-and-titanium starship hull etched with glowing bronze circuit runes, nebula backdrop, no text." },
+          { shot_id: "shot-06", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, colossal Eastern megastructure Bagua Dyson spirit-gathering array encircling a blazing golden star, concentric rotating bronze rune rings channeling plasma into a starship forge, epic cosmic scale, no text." },
+          { shot_id: "shot-07", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, intergalactic topological stargate opening between Andromeda and Milky Way, crystalline silicon-based monks chanting around a pulsar, ethereal light-shadow entities weaving spectral ribbons, and a galaxy-sized dark-matter Kunpeng whale swimming in the void, no text." },
+          { shot_id: "shot-08", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, edge of the observable universe at cosmic twilight, faint eerie stagnation ripples fracturing the geometric spacetime lattice, a lone immortal human voyager in a weathered bronze-trimmed exo-robe gazing into the fading stars, profound awe, no text." },
+          { shot_id: "shot-09", mode: "image", model: "nano-banana-3", aspect_ratio: "9:16", count: 4, prompt: "Vertical 9:16 dark guofeng 3D sci-fi cinematic shot, at the end of time Lin Mo and allied cosmic sparks forge a brand-new glowing bronze star-ring, igniting a radiant newborn singularity and a nascent blue cradle planet in the infinite dark, hopeful poetic finale, no text." },
+        ],
+      };
+      $("batchJsonInput").value = JSON.stringify(sample, null, 2);
+      showToast("已载入示例分镜剧本（默认 0 积分关键帧模式）");
+    });
+
+    async function runBatch(dryRun) {
+      try {
+        const parsed = JSON.parse($("batchJsonInput").value);
+        parsed.dry_run = dryRun;
+        if (!dryRun) parsed.confirm_spend = true;
+        const res = await api("/api/batches", { method: "POST", body: JSON.stringify(parsed) });
+        $("batchResultBox").style.display = "block";
+        $("batchResultBox").textContent = JSON.stringify(res, null, 2);
+        showToast(dryRun ? "预算预演完成" : "批次已入队: " + (res.batch?.id || "ok"));
+        if (!dryRun) await refreshAll();
+      } catch (err) {
+        showToast("批次错误: " + err.message);
+      }
+    }
+
+    $("btnBatchDryRun").addEventListener("click", () => runBatch(true));
+    $("btnBatchRun").addEventListener("click", () => runBatch(false));
+    $("btnRefreshBatches").addEventListener("click", refreshAll);
+    $("btnRefreshQueue").addEventListener("click", refreshAll);
+
+    $("btnReconcileAll").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/jobs/reconcile-all", { method: "POST" });
+        showToast("对账完成：恢复 " + res.reconciled.length + " / 待确认 " + res.stillUncertain.length);
+        await refreshAll();
+      } catch (err) {
+        showToast("对账失败: " + err.message);
+      }
+    });
+
+    $("queueTableBody").addEventListener("click", async (e) => {
+      const rec = e.target.closest("button[data-reconcile]");
+      const can = e.target.closest("button[data-cancel]");
+      try {
+        if (rec) {
+          await api("/api/jobs/" + encodeURIComponent(rec.dataset.reconcile) + "/reconcile", { method: "POST" });
+          showToast("单条对账完成");
+          await refreshAll();
+        } else if (can) {
+          await api("/api/jobs/" + encodeURIComponent(can.dataset.cancel) + "/cancel", { method: "POST" });
+          showToast("任务已取消");
+          await refreshAll();
+        }
+      } catch (err) {
+        showToast("操作失败: " + err.message);
+      }
+    });
+
+    $("btnToggleCapture").addEventListener("click", async () => {
+      const next = !Boolean(state.status?.captureEnabled);
+      try {
+        await api("/api/capture/toggle", { method: "POST", body: JSON.stringify({ enabled: next }) });
+        showToast(next ? "已开启抓包录制" : "已停止抓包录制");
+        await refreshAll();
+      } catch (err) {
+        showToast("切换录制失败: " + err.message);
+      }
+    });
+
+    $("btnClearCaptures").addEventListener("click", async () => {
+      await api("/api/capture/clear", { method: "POST" });
+      await refreshAll();
+    });
+
+    $("captureTableBody").addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-apply-cap]");
+      if (!btn) return;
+      try {
+        await api("/api/capture/apply", {
+          method: "POST",
+          body: JSON.stringify({
+            captureId: btn.dataset.applyCap,
+            slot: btn.dataset.slot,
+            promptSample: $("capturePromptSample").value.trim() || undefined,
+          }),
+        });
+        showToast("已热更新适配器槽位: " + btn.dataset.slot);
+        await refreshAll();
+      } catch (err) {
+        showToast("应用失败: " + err.message);
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+      if (!$("view-studio").classList.contains("active")) return;
+      const groups = groupShots();
+      const idx = groups.findIndex((g) => g.key === state.selectedShotKey);
+      const active = groups[idx];
+
+      if (["1", "2", "3", "4"].includes(e.key) && active) {
+        const asset = active.assets[Number(e.key) - 1];
+        if (asset) {
+          state.focusedVariantIdx = Number(e.key) - 1;
+          void markAsset(asset.id, { hero_pick: true });
+        }
+      } else if ((e.key === "x" || e.key === "X") && active) {
+        const asset = active.assets[state.focusedVariantIdx] || active.assets[0];
+        if (asset) void markAsset(asset.id, { rejected: true });
+      } else if ((e.key === "r" || e.key === "R") && active) {
+        $("btnRerollShot").click();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        $("btnSyncPlay").click();
+      } else if (e.key === "ArrowRight" && groups.length > 0) {
+        state.selectedShotKey = groups[(idx + 1) % groups.length].key;
+        renderStoryboardAndGacha();
+      } else if (e.key === "ArrowLeft" && groups.length > 0) {
+        state.selectedShotKey = groups[(idx - 1 + groups.length) % groups.length].key;
+        renderStoryboardAndGacha();
+      }
+    });
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(proto + "//" + location.host + "/ws/ui");
+      ws.onmessage = () => { void refreshAll(); };
+      ws.onclose = () => setTimeout(connectWs, 3000);
+    }
+
+    renderRefChips();
+    updateBudgetDisplay();
+    void refreshAll();
+    connectWs();
   </script>
 </body>
 </html>

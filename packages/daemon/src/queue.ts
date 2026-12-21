@@ -4,7 +4,9 @@ import path from "node:path";
 import {
   estimateCredits,
   type AssetRecord,
+  type BatchRecord,
   type FlowAdapterConfig,
+  type FlowBatchInput,
   type FlowGenerateInput,
   type JobRecord,
 } from "@flowbridge/protocol";
@@ -62,6 +64,8 @@ export class JobQueue {
     for (const job of submitting) {
       this.store.updateJob(job.id, {
         status: "uncertain",
+        charged: job.estimated_credits > 0 ? "maybe" : "no",
+        next_action: "reconcile",
         error_code: "INTERRUPTED_DURING_SUBMIT",
         error_message:
           "Daemon stopped during submission. Marked uncertain to prevent double billing. Use Reconcile to check Flow history.",
@@ -71,7 +75,8 @@ export class JobQueue {
   }
 
   enqueue(input: FlowGenerateInput): { job?: JobRecord; dryRunResult?: Record<string, unknown> } {
-    const estimated = estimateCredits(input.mode, input.model);
+    const count = input.count ?? 1;
+    const estimated = estimateCredits(input.mode, input.model, count, input.upscale_4k ?? false);
 
     if (input.dry_run) {
       return {
@@ -80,6 +85,8 @@ export class JobQueue {
           mode: input.mode,
           model: input.model,
           aspect_ratio: input.aspect_ratio,
+          count,
+          upscale_4k: input.upscale_4k ?? false,
           estimated_credits: estimated,
           no_spend_guard: this.config.noSpend,
           blocked_by_guard: this.config.noSpend && estimated > 0,
@@ -89,7 +96,7 @@ export class JobQueue {
 
     if (this.config.noSpend && estimated > 0) {
       const err = new Error(
-        `Blocked by --no-spend guard: '${input.mode}' (${input.model}) costs ~${estimated} credits. Disable no-spend or use mode='image'.`
+        `Blocked by --no-spend guard: '${input.mode}' (${input.model} x${count}) costs ~${estimated} credits. Disable no-spend or use mode='image'.`
       ) as Error & { code?: string };
       err.code = "NO_SPEND_BLOCKED";
       throw err;
@@ -103,18 +110,41 @@ export class JobQueue {
       throw err;
     }
 
+    const refsToCheck = [
+      ...(input.reference_images || []),
+      ...(input.character_refs || []),
+      ...(input.start_frame ? [input.start_frame] : []),
+      ...(input.end_frame ? [input.end_frame] : []),
+    ];
+    for (const ref of refsToCheck) {
+      this.assertSafeReferenceInput(ref);
+    }
+
     const now = new Date().toISOString();
     const job: JobRecord = {
       id: `job_${crypto.randomBytes(6).toString("hex")}`,
+      batch_id: input.batch_id,
+      project_name: input.project_name,
+      shot_id: input.shot_id,
       mode: input.mode,
       prompt: input.prompt,
       model: input.model,
       aspect_ratio: input.aspect_ratio,
+      count,
       reference_images: input.reference_images,
+      start_frame: input.start_frame,
+      end_frame: input.end_frame,
+      character_refs: input.character_refs ?? [],
+      extend_from_asset_id: input.extend_from_asset_id,
+      duration_sec: input.duration_sec,
+      seed: input.seed,
+      upscale_4k: input.upscale_4k ?? false,
       tags: input.tags,
       status: "queued",
       progress: 0,
       estimated_credits: estimated,
+      charged: "no",
+      next_action: "none",
       asset_ids: [],
       created_at: now,
       updated_at: now,
@@ -126,12 +156,132 @@ export class JobQueue {
     return { job };
   }
 
+  enqueueBatch(input: FlowBatchInput): {
+    batch?: BatchRecord;
+    jobs?: JobRecord[];
+    skippedShots?: string[];
+    dryRunResult?: Record<string, unknown>;
+  } {
+    const existingBatch = input.resume_batch_id ? this.store.getBatch(input.resume_batch_id) : undefined;
+    const skippedShots: string[] = [];
+    const pendingShots = input.shots.filter((shot) => {
+      if (!existingBatch) return true;
+      const prevJobId = existingBatch.shot_job_map[shot.shot_id];
+      if (!prevJobId) return true;
+      const prevJob = this.store.getJob(prevJobId);
+      if (prevJob && prevJob.status === "done") {
+        skippedShots.push(shot.shot_id);
+        return false;
+      }
+      return true;
+    });
+
+    const shotBreakdown = pendingShots.map((shot) => {
+      const est = estimateCredits(shot.mode, shot.model, shot.count, shot.upscale_4k);
+      return {
+        shot_id: shot.shot_id,
+        mode: shot.mode,
+        model: shot.model,
+        count: shot.count,
+        estimated_credits: est,
+      };
+    });
+    const totalEstimatedCredits = shotBreakdown.reduce((sum, s) => sum + s.estimated_credits, 0);
+    const totalVariants = shotBreakdown.reduce((sum, s) => sum + s.count, 0);
+
+    if (input.dry_run || (totalEstimatedCredits > 0 && !input.confirm_spend)) {
+      return {
+        dryRunResult: {
+          dry_run: true,
+          requires_confirmation: totalEstimatedCredits > 0 && !input.confirm_spend,
+          project_name: input.project_name,
+          pending_shots: pendingShots.length,
+          skipped_shots: skippedShots,
+          total_variants: totalVariants,
+          estimated_credits: totalEstimatedCredits,
+          no_spend_guard: this.config.noSpend,
+          blocked_by_guard: this.config.noSpend && totalEstimatedCredits > 0,
+          breakdown: shotBreakdown,
+        },
+      };
+    }
+
+    if (this.config.noSpend && totalEstimatedCredits > 0) {
+      const err = new Error(
+        `Blocked by --no-spend guard: batch '${input.project_name}' costs ~${totalEstimatedCredits} credits. Run 0-credit images first or disable no-spend.`
+      ) as Error & { code?: string };
+      err.code = "NO_SPEND_BLOCKED";
+      throw err;
+    }
+
+    const now = new Date().toISOString();
+    const batchId = existingBatch ? existingBatch.id : `bat_${crypto.randomBytes(6).toString("hex")}`;
+    const shotJobMap: Record<string, string> = { ...(existingBatch?.shot_job_map || {}) };
+    const createdJobs: JobRecord[] = [];
+
+    for (const shot of pendingShots) {
+      const { job } = this.enqueue({
+        mode: shot.mode,
+        prompt: shot.prompt,
+        model: shot.model,
+        aspect_ratio: shot.aspect_ratio,
+        count: shot.count,
+        project_name: input.project_name,
+        shot_id: shot.shot_id,
+        batch_id: batchId,
+        reference_images: shot.reference_images,
+        start_frame: shot.start_frame,
+        end_frame: shot.end_frame,
+        character_refs: shot.character_refs,
+        extend_from_asset_id: shot.extend_from_asset_id,
+        duration_sec: shot.duration_sec,
+        upscale_4k: shot.upscale_4k,
+        wait: false,
+        wait_timeout_sec: 120,
+        dry_run: false,
+        tags: [...shot.tags, input.project_name, shot.shot_id],
+      });
+      if (job) {
+        createdJobs.push(job);
+        shotJobMap[shot.shot_id] = job.id;
+      }
+    }
+
+    const allJobIds = Array.from(new Set([...(existingBatch?.job_ids || []), ...createdJobs.map((j) => j.id)]));
+    const batch: BatchRecord = existingBatch
+      ? this.store.updateBatch(batchId, {
+          total_shots: input.shots.length,
+          total_variants: existingBatch.total_variants + totalVariants,
+          estimated_credits: existingBatch.estimated_credits + totalEstimatedCredits,
+          job_ids: allJobIds,
+          shot_job_map: shotJobMap,
+        })!
+      : {
+          id: batchId,
+          project_name: input.project_name,
+          total_shots: input.shots.length,
+          total_variants: totalVariants,
+          estimated_credits: totalEstimatedCredits,
+          job_ids: allJobIds,
+          shot_job_map: shotJobMap,
+          created_at: now,
+          updated_at: now,
+        };
+
+    if (!existingBatch) {
+      this.store.insertBatch(batch);
+    }
+    this.emitUpdate();
+    return { batch, jobs: createdJobs, skippedShots };
+  }
+
   cancel(jobId: string): JobRecord | undefined {
     const job = this.store.getJob(jobId);
     if (!job) return undefined;
     if (["done", "failed", "cancelled"].includes(job.status)) return job;
     const updated = this.store.updateJob(jobId, {
       status: "cancelled",
+      next_action: "none",
       error_code: "CANCELLED_BY_USER",
       error_message: "Cancelled by user.",
     });
@@ -192,6 +342,7 @@ export class JobQueue {
       const updated = this.store.updateJob(job.id, {
         status: "polling",
         remote_job_id: res.matchedJobId,
+        next_action: "none",
         error_code: undefined,
         error_message: undefined,
       })!;
@@ -200,6 +351,31 @@ export class JobQueue {
       return updated;
     }
     return job;
+  }
+
+  async reconcileAllUncertain(): Promise<{
+    total: number;
+    reconciled: JobRecord[];
+    stillUncertain: JobRecord[];
+    errors: Array<{ job_id: string; error: string }>;
+  }> {
+    const uncertainJobs = this.store.listJobs({ status: "uncertain", limit: 100 });
+    const reconciled: JobRecord[] = [];
+    const stillUncertain: JobRecord[] = [];
+    const errors: Array<{ job_id: string; error: string }> = [];
+
+    for (const job of uncertainJobs) {
+      try {
+        const updated = await this.reconcileJob(job.id);
+        if (updated.status === "uncertain") stillUncertain.push(updated);
+        else reconciled.push(updated);
+      } catch (err: any) {
+        errors.push({ job_id: job.id, error: err?.message || String(err) });
+        stillUncertain.push(job);
+      }
+    }
+
+    return { total: uncertainJobs.length, reconciled, stillUncertain, errors };
   }
 
   tick(): void {
@@ -228,6 +404,8 @@ export class JobQueue {
         if (latest && latest.status !== "cancelled" && latest.status !== "uncertain") {
           const updated = this.store.updateJob(nextJob.id, {
             status: "failed",
+            charged: "no",
+            next_action: "retry",
             error_code: err?.code || "WORKER_ERROR",
             error_message: err?.message || String(err),
           });
@@ -237,14 +415,38 @@ export class JobQueue {
     }
   }
 
+  private assertSafeReferenceInput(ref: string): void {
+    const allowedImageExts = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+    if (ref.includes("\0")) {
+      const err = new Error("Invalid reference path: null byte not allowed") as Error & { code?: string };
+      err.code = "INVALID_REFERENCE_PATH";
+      throw err;
+    }
+    if (this.store.getAsset(ref)) return;
+    const resolved = path.resolve(ref);
+    const lower = resolved.toLowerCase();
+    const extCheck = path.extname(lower);
+    if (
+      !allowedImageExts.has(extCheck) ||
+      lower.includes("/.ssh/") ||
+      lower.includes("\\.ssh\\") ||
+      lower.includes("/.aws/") ||
+      lower.includes("\\.aws\\")
+    ) {
+      const err = new Error(`Disallowed reference image path (only .png/.jpg/.jpeg/.webp permitted): ${ref}`) as Error & { code?: string };
+      err.code = "INVALID_REFERENCE_PATH";
+      throw err;
+    }
+  }
+
   private resolveReferenceImages(
     refs: string[]
   ): Array<{ mimeType: string; base64: string; name: string }> {
     const out: Array<{ mimeType: string; base64: string; name: string }> = [];
     for (const ref of refs) {
-      let filePath = ref;
+      this.assertSafeReferenceInput(ref);
       const asset = this.store.getAsset(ref);
-      if (asset) filePath = asset.file_path;
+      const filePath = asset ? asset.file_path : path.resolve(ref);
       if (!fs.existsSync(filePath)) {
         throw new Error(`Reference image not found: ${ref}`);
       }
@@ -271,6 +473,8 @@ export class JobQueue {
     if (adapter.driverMode !== "dom" && (!adapter.configured || !endpoint)) {
       const updated = this.store.updateJob(job.id, {
         status: "failed",
+        charged: "no",
+        next_action: "calibrate",
         error_code: "NEEDS_CALIBRATION",
         error_message: `No '${job.mode}' endpoint calibrated yet. Open flow.google.com, start capture in the FlowBridge extension popup, trigger one ${job.mode} generation manually, then click Apply Adapter in ${this.getPublicBaseUrl()}.`,
       });
@@ -278,7 +482,13 @@ export class JobQueue {
       return;
     }
 
-    const referenceBlobs = this.resolveReferenceImages(job.reference_images);
+    const allRefs = [
+      ...(job.start_frame ? [job.start_frame] : []),
+      ...(job.end_frame ? [job.end_frame] : []),
+      ...(job.character_refs || []),
+      ...(job.reference_images || []),
+    ];
+    const referenceBlobs = this.resolveReferenceImages(Array.from(new Set(allRefs)));
 
     const submitting = this.store.updateJob(job.id, {
       status: "submitting",
@@ -310,6 +520,8 @@ export class JobQueue {
         (err?.code === "RPC_TIMEOUT" || err?.code === "EXTENSION_DISCONNECTED");
       const updated = this.store.updateJob(job.id, {
         status: ambiguous ? "uncertain" : "failed",
+        charged: ambiguous ? "maybe" : "no",
+        next_action: ambiguous ? "reconcile" : "retry",
         error_code: err?.code || "SUBMIT_FAILED",
         error_message: ambiguous
           ? `Submission timed out / disconnected (${err.message}). Marked 'uncertain' so credits are NOT double-spent. Check Flow history or click Reconcile.`
@@ -333,6 +545,7 @@ export class JobQueue {
       const polling = this.store.updateJob(job.id, {
         status: "polling",
         progress: 25,
+        charged: job.estimated_credits > 0 ? "yes" : "no",
         remote_job_id: result.remoteJobId,
         remote_project_id: result.remoteProjectId,
       })!;
@@ -343,6 +556,8 @@ export class JobQueue {
 
     const failed = this.store.updateJob(job.id, {
       status: "failed",
+      charged: "no",
+      next_action: "calibrate",
       error_code: "UNEXPECTED_RESPONSE",
       error_message: `Flow responded 200 OK, but neither media URLs nor remoteJobId matched adapter response paths.${result?.rawTextSnippet ? " Snippet: " + result.rawTextSnippet : ""}`,
     });
@@ -354,6 +569,8 @@ export class JobQueue {
     if (!adapter.endpoints.poll) {
       const updated = this.store.updateJob(job.id, {
         status: "uncertain",
+        charged: job.estimated_credits > 0 ? "maybe" : "no",
+        next_action: "calibrate",
         error_code: "NO_POLL_ENDPOINT",
         error_message: `Remote job '${job.remote_job_id}' submitted, but no poll endpoint is calibrated in adapter.json.`,
       });
@@ -381,6 +598,8 @@ export class JobQueue {
       if (pollRes.state === "failed") {
         const failed = this.store.updateJob(job.id, {
           status: "failed",
+          charged: "no",
+          next_action: "retry",
           error_code: "REMOTE_GENERATION_FAILED",
           error_message: pollRes.errorMessage || "Google Flow reported generation failure.",
         });
@@ -399,6 +618,8 @@ export class JobQueue {
 
     const timedOut = this.store.updateJob(job.id, {
       status: "uncertain",
+      charged: job.estimated_credits > 0 ? "maybe" : "no",
+      next_action: "reconcile",
       error_code: "POLL_TIMEOUT",
       error_message: "Polling exceeded 10 minutes. Generation may still finish in Flow.",
     });
@@ -413,7 +634,8 @@ export class JobQueue {
     this.emitUpdate(downloading);
 
     const assetIds: string[] = [];
-    for (const item of items) {
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
       const assetId = `ast_${crypto.randomBytes(6).toString("hex")}`;
       const ext = extFromMime(item.mimeType, job.mode);
       const filePath = path.join(this.config.assetsDir, `${assetId}${ext}`);
@@ -425,6 +647,12 @@ export class JobQueue {
       const asset: AssetRecord = {
         id: assetId,
         job_id: job.id,
+        batch_id: job.batch_id,
+        project_name: job.project_name,
+        shot_id: job.shot_id,
+        variant_index: idx,
+        hero_pick: false,
+        rejected: false,
         mode: job.mode,
         prompt: job.prompt,
         model: job.model,
@@ -442,6 +670,8 @@ export class JobQueue {
     const done = this.store.updateJob(job.id, {
       status: "done",
       progress: 100,
+      charged: job.estimated_credits > 0 ? "yes" : "no",
+      next_action: "none",
       asset_ids: assetIds,
     });
     this.emitUpdate(done);
@@ -452,7 +682,8 @@ export class JobQueue {
     this.emitUpdate(downloading);
 
     const assetIds: string[] = [];
-    for (const url of urls) {
+    for (let idx = 0; idx < urls.length; idx++) {
+      const url = urls[idx];
       const assetId = `ast_${crypto.randomBytes(6).toString("hex")}`;
       let buffer: Buffer;
       let mimeType: string;
@@ -481,6 +712,12 @@ export class JobQueue {
       const asset: AssetRecord = {
         id: assetId,
         job_id: job.id,
+        batch_id: job.batch_id,
+        project_name: job.project_name,
+        shot_id: job.shot_id,
+        variant_index: idx,
+        hero_pick: false,
+        rejected: false,
         mode: job.mode,
         prompt: job.prompt,
         model: job.model,
@@ -499,6 +736,8 @@ export class JobQueue {
     const done = this.store.updateJob(job.id, {
       status: "done",
       progress: 100,
+      charged: job.estimated_credits > 0 ? "yes" : "no",
+      next_action: "none",
       asset_ids: assetIds,
     });
     this.emitUpdate(done);

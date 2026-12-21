@@ -1,10 +1,13 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AssetPatchSchema,
   FlowAdapterConfigSchema,
+  FlowBatchInputSchema,
   FlowGenerateInputSchema,
   type FlowAdapterConfig,
 } from "@flowbridge/protocol";
@@ -17,6 +20,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, "../public");
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const DAEMON_VERSION = "0.2.0";
 
 function isSafeAdapterEndpointUrl(rawUrl: string): boolean {
   try {
@@ -47,6 +51,7 @@ async function readJsonBody(req: http.IncomingMessage): Promise<any> {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
     if (totalBytes > MAX_BODY_BYTES) {
+      req.resume();
       const err = new Error("Request body exceeds 2 MB limit") as Error & { code?: string };
       err.code = "PAYLOAD_TOO_LARGE";
       throw err;
@@ -57,9 +62,10 @@ async function readJsonBody(req: http.IncomingMessage): Promise<any> {
   return JSON.parse(Buffer.concat(chunks).toString("utf-8"));
 }
 
-function isAllowedLocalOrigin(origin: string | undefined): boolean {
+function isAllowedLocalOrigin(origin: string | undefined, boundPort: number, allowChromeExt = false): boolean {
   if (!origin) return true;
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+  if (allowChromeExt && /^chrome-extension:\/\/[a-z]{32}$/i.test(origin)) return true;
+  return origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`;
 }
 
 function isAllowedLocalHost(host: string | undefined): boolean {
@@ -74,23 +80,33 @@ function parseBoundedInt(raw: string | null, fallback: number, min: number, max:
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
-function corsHeadersFor(req: http.IncomingMessage): Record<string, string> {
+function corsHeadersFor(req: http.IncomingMessage, boundPort: number, allowChromeExt = false): Record<string, string> {
   const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
   const headers: Record<string, string> = {
     "access-control-allow-headers": "content-type, x-flowbridge-token",
-    "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "x-content-type-options": "nosniff",
   };
-  if (origin && isAllowedLocalOrigin(origin)) {
+  if (origin && isAllowedLocalOrigin(origin, boundPort, allowChromeExt)) {
     headers["access-control-allow-origin"] = origin;
     headers["vary"] = "Origin";
   }
   return headers;
 }
 
-function sendJson(req: http.IncomingMessage, res: http.ServerResponse, status: number, data: unknown): void {
+function sendJson(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  status: number,
+  data: unknown,
+  boundPort: number,
+  extraHeaders?: Record<string, string>,
+  allowChromeExt = false
+): void {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
-    ...corsHeadersFor(req),
+    ...corsHeadersFor(req, boundPort, allowChromeExt),
+    ...extraHeaders,
   });
   res.end(JSON.stringify(data));
 }
@@ -107,12 +123,28 @@ export interface DaemonHandle {
   close(): Promise<void>;
 }
 
+interface PendingPairing {
+  requestId: string;
+  code: string;
+  approved: boolean;
+  expiresAt: number;
+}
+
 export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHandle> {
   const store = await createStateStore(config.dbPath);
   let adapter: FlowAdapterConfig = loadAdapter(config.adapterPath);
   let boundPort = config.port;
+  let pendingPairing: PendingPairing | null = null;
 
   const getBaseUrl = () => `http://${config.host}:${boundPort}`;
+  const reply = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    status: number,
+    data: unknown,
+    extraHeaders?: Record<string, string>,
+    allowChromeExt = false
+  ) => sendJson(req, res, status, data, boundPort, extraHeaders, allowChromeExt);
 
   const bridge = new ExtensionBridge();
   const queue = new JobQueue(config, store, bridge, () => adapter, getBaseUrl);
@@ -135,29 +167,43 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
   const server = http.createServer(async (req, res) => {
     const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
     if (hostHeader && !isAllowedLocalHost(hostHeader)) {
-      sendJson(req, res, 403, { error: "Forbidden Host header", code: "FORBIDDEN_HOST" });
-      return;
-    }
-
-    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-    if (originHeader && !isAllowedLocalOrigin(originHeader)) {
-      sendJson(req, res, 403, { error: "Forbidden Origin", code: "FORBIDDEN_ORIGIN" });
+      reply(req, res, 403, { error: "Forbidden Host header", code: "FORBIDDEN_HOST" });
       return;
     }
 
     const urlObj = new URL(req.url || "/", getBaseUrl());
     const pathname = urlObj.pathname;
 
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (originHeader && !isAllowedLocalOrigin(originHeader, boundPort, pathname.startsWith("/api/pairing/"))) {
+      reply(req, res, 403, { error: "Forbidden Origin", code: "FORBIDDEN_ORIGIN" });
+      return;
+    }
+
     if (req.method === "OPTIONS") {
-      res.writeHead(204, corsHeadersFor(req));
+      res.writeHead(204, corsHeadersFor(req, boundPort, pathname.startsWith("/api/pairing/")));
       res.end();
       return;
+    }
+
+    if (["POST", "PUT", "PATCH"].includes(req.method || "")) {
+      const ct = String(req.headers["content-type"] || "").toLowerCase();
+      const hasBody = Number(req.headers["content-length"] || "0") > 0 || Boolean(req.headers["transfer-encoding"]);
+      if (hasBody && ct && !ct.includes("application/json")) {
+        reply(req, res, 415, { error: "Content-Type must be application/json", code: "UNSUPPORTED_MEDIA_TYPE" });
+        return;
+      }
     }
 
     try {
       if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
         const html = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf-8");
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+          "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*;",
+        });
         res.end(html);
         return;
       }
@@ -166,7 +212,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
       if (req.method === "GET" && assetFileMatch) {
         const asset = store.getAsset(assetFileMatch[1]);
         if (!asset || !fs.existsSync(asset.file_path)) {
-          sendJson(req, res, 404, { error: "Asset file not found" });
+          reply(req, res, 404, { error: "Asset file not found" });
           return;
         }
         res.writeHead(200, {
@@ -178,9 +224,9 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
       }
 
       if (req.method === "GET" && pathname === "/api/health") {
-        sendJson(req, res, 200, {
+        reply(req, res, 200, {
           ok: true,
-          version: "0.1.2",
+          version: DAEMON_VERSION,
           storageBackend: store.backend,
           port: boundPort,
           extensionConnected: bridge.isConnected(),
@@ -197,12 +243,19 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
             tabStatus = { tabs: [], captureEnabled: false };
           }
         }
-        const activeJobs = store
-          .listJobs({ limit: 100 })
-          .filter((j) => ["queued", "submitting", "polling", "downloading"].includes(j.status));
-        sendJson(req, res, 200, {
+        const allJobs = store.listJobs({ limit: 500 });
+        const activeJobs = allJobs.filter((j) =>
+          ["queued", "submitting", "polling", "downloading"].includes(j.status)
+        );
+        const uncertainCount = allJobs.filter((j) => j.status === "uncertain").length;
+        const activePairing =
+          pendingPairing && pendingPairing.expiresAt > Date.now()
+            ? { code: pendingPairing.code, approved: pendingPairing.approved }
+            : null;
+
+        reply(req, res, 200, {
           daemon: {
-            version: "0.1.2",
+            version: DAEMON_VERSION,
             port: boundPort,
             storageBackend: store.backend,
             noSpend: config.noSpend,
@@ -212,11 +265,13 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
             webUiUrl: getBaseUrl(),
           },
           extension: bridge.getConnectionInfo(),
+          pairing: activePairing,
           flowTabs: tabStatus.tabs,
           captureEnabled: tabStatus.captureEnabled,
           adapter: {
             name: adapter.name,
             configured: adapter.configured,
+            drifted: adapter.drifted,
             hasImageEndpoint: Boolean(adapter.endpoints.image),
             hasVideoEndpoint: Boolean(adapter.endpoints.video),
             hasPollEndpoint: Boolean(adapter.endpoints.poll),
@@ -225,10 +280,61 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
           },
           queue: {
             activeCount: activeJobs.length,
-            totalJobs: store.listJobs({ limit: 500 }).length,
+            uncertainCount,
+            totalJobs: allJobs.length,
+            totalBatches: store.listBatches(200).length,
             totalAssets: store.listAssets({ limit: 500 }).length,
           },
         });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/pairing/request") {
+        const requestId = crypto.randomBytes(16).toString("hex");
+        const code = crypto.randomBytes(3).toString("hex").toUpperCase();
+        pendingPairing = {
+          requestId,
+          code,
+          approved: false,
+          expiresAt: Date.now() + 120_000,
+        };
+        broadcastUi("pairing_requested", { code });
+        reply(req, res, 200, { ok: true, requestId, code, expiresInSec: 120 }, undefined, true);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/pairing/approve") {
+        const body = await readJsonBody(req);
+        const code = String(body.code || "").trim().toUpperCase();
+        if (!pendingPairing || pendingPairing.expiresAt <= Date.now() || pendingPairing.code !== code) {
+          reply(req, res, 400, { error: "Invalid or expired pairing code", code: "INVALID_PAIRING_CODE" });
+          return;
+        }
+        pendingPairing.approved = true;
+        broadcastUi("pairing_approved", { code });
+        reply(req, res, 200, { ok: true, approved: true });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/pairing/claim") {
+        const body = await readJsonBody(req);
+        const requestId = String(body.requestId || "").trim();
+        const code = String(body.code || "").trim().toUpperCase();
+        if (
+          !pendingPairing ||
+          pendingPairing.expiresAt <= Date.now() ||
+          pendingPairing.requestId !== requestId ||
+          pendingPairing.code !== code
+        ) {
+          reply(req, res, 403, { error: "Invalid or expired pairing claim", code: "INVALID_PAIRING_CLAIM" }, undefined, true);
+          return;
+        }
+        if (!pendingPairing.approved) {
+          reply(req, res, 202, { ok: true, approved: false }, undefined, true);
+          return;
+        }
+        pendingPairing = null;
+        reply(req, res, 200, { ok: true, approved: true, token: config.token }, undefined, true);
         return;
       }
 
@@ -246,7 +352,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
           noSpend: config.noSpend,
           maxCreditsPerJob: config.maxCreditsPerJob,
         });
-        sendJson(req, res, 200, {
+        reply(req, res, 200, {
           ok: true,
           noSpend: config.noSpend,
           maxCreditsPerJob: config.maxCreditsPerJob,
@@ -259,15 +365,15 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         const input = FlowGenerateInputSchema.parse(raw);
         const { job, dryRunResult } = queue.enqueue(input);
         if (dryRunResult) {
-          sendJson(req, res, 200, dryRunResult);
+          reply(req, res, 200, dryRunResult);
           return;
         }
         if (!job) {
-          sendJson(req, res, 500, { error: "Failed to enqueue job" });
+          reply(req, res, 500, { error: "Failed to enqueue job" });
           return;
         }
         if (!input.wait) {
-          sendJson(req, res, 202, {
+          reply(req, res, 202, {
             job,
             timedOut: false,
             assets: [],
@@ -277,7 +383,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         }
         const waited = await queue.waitForJob(job.id, input.wait_timeout_sec);
         const assets = waited.job.asset_ids.map((id) => store.getAsset(id)).filter(Boolean);
-        sendJson(req, res, 200, {
+        reply(req, res, 200, {
           job: waited.job,
           timedOut: waited.timedOut,
           assets,
@@ -286,10 +392,53 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/batches") {
+        const raw = await readJsonBody(req);
+        const input = FlowBatchInputSchema.parse(raw);
+        const result = queue.enqueueBatch(input);
+        if (result.dryRunResult) {
+          reply(req, res, 200, result.dryRunResult);
+          return;
+        }
+        reply(req, res, 202, {
+          batch: result.batch,
+          jobs: result.jobs,
+          skipped_shots: result.skippedShots || [],
+          previewUrl: getBaseUrl(),
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/batches") {
+        const limit = parseBoundedInt(urlObj.searchParams.get("limit"), 50, 1, 200);
+        reply(req, res, 200, { batches: store.listBatches(limit) });
+        return;
+      }
+
+      const batchMatch = pathname.match(/^\/api\/batches\/([^/]+)$/);
+      if (req.method === "GET" && batchMatch) {
+        const batch = store.getBatch(decodeURIComponent(batchMatch[1]));
+        if (!batch) {
+          reply(req, res, 404, { error: "Batch not found" });
+          return;
+        }
+        const jobs = store.listJobs({ batch_id: batch.id, limit: 200 });
+        const assets = store.listAssets({ batch_id: batch.id, limit: 500 });
+        reply(req, res, 200, { batch, jobs, assets });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/jobs/reconcile-all") {
+        const summary = await queue.reconcileAllUncertain();
+        reply(req, res, 200, summary);
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/api/jobs") {
         const limit = parseBoundedInt(urlObj.searchParams.get("limit"), 50, 1, 500);
         const status = (urlObj.searchParams.get("status") || undefined) as any;
-        sendJson(req, res, 200, { jobs: store.listJobs({ status, limit }) });
+        const batchId = urlObj.searchParams.get("batch_id") || undefined;
+        reply(req, res, 200, { jobs: store.listJobs({ status, batch_id: batchId, limit }) });
         return;
       }
 
@@ -298,38 +447,89 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         const [, jobId, action] = jobMatch;
         if (req.method === "GET" && !action) {
           const job = store.getJob(jobId);
-          if (!job) return sendJson(req, res, 404, { error: "Job not found" });
+          if (!job) return reply(req, res, 404, { error: "Job not found" });
           const assets = job.asset_ids.map((id) => store.getAsset(id)).filter(Boolean);
-          return sendJson(req, res, 200, { job, assets });
+          return reply(req, res, 200, { job, assets });
         }
         if (req.method === "POST" && action === "wait") {
           const body = await readJsonBody(req);
           const timeoutSec = Math.min(600, Math.max(5, Number(body.timeout_sec || 60)));
           const waited = await queue.waitForJob(jobId, timeoutSec);
           const assets = waited.job.asset_ids.map((id) => store.getAsset(id)).filter(Boolean);
-          return sendJson(req, res, 200, { job: waited.job, timedOut: waited.timedOut, assets });
+          return reply(req, res, 200, { job: waited.job, timedOut: waited.timedOut, assets });
         }
         if (req.method === "POST" && action === "cancel") {
           const updated = queue.cancel(jobId);
-          if (!updated) return sendJson(req, res, 404, { error: "Job not found" });
-          return sendJson(req, res, 200, { job: updated });
+          if (!updated) return reply(req, res, 404, { error: "Job not found" });
+          return reply(req, res, 200, { job: updated });
         }
         if (req.method === "POST" && action === "reconcile") {
           const updated = await queue.reconcileJob(jobId);
-          return sendJson(req, res, 200, { job: updated });
+          return reply(req, res, 200, { job: updated });
         }
       }
 
       if (req.method === "GET" && pathname === "/api/assets") {
         const query = urlObj.searchParams.get("q") || undefined;
         const mode = (urlObj.searchParams.get("mode") || undefined) as "image" | "video" | undefined;
-        const limit = parseBoundedInt(urlObj.searchParams.get("limit"), 50, 1, 500);
-        sendJson(req, res, 200, { assets: store.listAssets({ query, mode, limit }) });
+        const projectName = urlObj.searchParams.get("project") || undefined;
+        const shotId = urlObj.searchParams.get("shot") || undefined;
+        const batchId = urlObj.searchParams.get("batch_id") || undefined;
+        const heroOnly = urlObj.searchParams.get("hero_only") === "true";
+        const includeRejected = urlObj.searchParams.get("include_rejected") !== "false";
+        const limit = parseBoundedInt(urlObj.searchParams.get("limit"), 100, 1, 500);
+        reply(req, res, 200, {
+          assets: store.listAssets({
+            query,
+            mode,
+            project_name: projectName,
+            shot_id: shotId,
+            batch_id: batchId,
+            hero_only: heroOnly,
+            include_rejected: includeRejected,
+            limit,
+          }),
+        });
+        return;
+      }
+
+      const assetPatchMatch = pathname.match(/^\/api\/assets\/([^/]+)$/);
+      if (req.method === "PATCH" && assetPatchMatch) {
+        const assetId = decodeURIComponent(assetPatchMatch[1]);
+        const body = await readJsonBody(req);
+        const patch = AssetPatchSchema.parse(body);
+        const updated = store.updateAsset(assetId, patch);
+        if (!updated) {
+          reply(req, res, 404, { error: "Asset not found" });
+          return;
+        }
+        broadcastUi("asset_updated", updated);
+        reply(req, res, 200, { ok: true, asset: updated });
+        return;
+      }
+
+      const exportMatch = pathname.match(/^\/api\/projects\/([^/]+)\/export$/);
+      if (req.method === "GET" && exportMatch) {
+        const projectName = decodeURIComponent(exportMatch[1]);
+        const heroOnly = urlObj.searchParams.get("hero_only") !== "false";
+        const assets = store
+          .listAssets({ project_name: projectName, hero_only: heroOnly, include_rejected: false, limit: 500 })
+          .sort((a, b) => (a.shot_id || a.created_at).localeCompare(b.shot_id || b.created_at));
+        const concatLines = assets.map((a) => {
+          const escaped = a.file_path.replace(/\\/g, "/").replace(/'/g, "'\\''");
+          return `file '${escaped}'`;
+        });
+        reply(req, res, 200, {
+          project_name: projectName,
+          count: assets.length,
+          concat_txt: concatLines.join("\n"),
+          assets,
+        });
         return;
       }
 
       if (req.method === "GET" && pathname === "/api/adapter") {
-        sendJson(req, res, 200, { adapter, captures: store.listCapturedRequests(30) });
+        reply(req, res, 200, { adapter, captures: store.listCapturedRequests(30) });
         return;
       }
 
@@ -338,15 +538,15 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         const parsed = FlowAdapterConfigSchema.parse(body);
         for (const ep of Object.values(parsed.endpoints)) {
           if (ep && !isSafeAdapterEndpointUrl(ep.url)) {
-            return sendJson(req, res, 400, {
+            return reply(req, res, 400, {
               error: "Adapter endpoint URL must be a public HTTPS URL",
               code: "UNSAFE_ADAPTER_URL",
             });
           }
         }
-        adapter = saveAdapter(config.adapterPath, parsed);
+        adapter = saveAdapter(config.adapterPath, { ...parsed, drifted: false });
         broadcastUi("adapter_updated", adapter);
-        sendJson(req, res, 200, { ok: true, adapter });
+        reply(req, res, 200, { ok: true, adapter });
         return;
       }
 
@@ -355,14 +555,14 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         const enabled = Boolean(body.enabled);
         const result = await bridge.call("set_capture_mode", { enabled }, 10_000);
         broadcastUi("capture_toggled", { enabled });
-        sendJson(req, res, 200, { ok: true, enabled, result });
+        reply(req, res, 200, { ok: true, enabled, result });
         return;
       }
 
       if (req.method === "POST" && pathname === "/api/capture/clear") {
         store.clearCapturedRequests();
         broadcastUi("captures_cleared");
-        sendJson(req, res, 200, { ok: true });
+        reply(req, res, 200, { ok: true });
         return;
       }
 
@@ -374,10 +574,10 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
           promptSample?: string;
         };
         if (!captureId || !["image", "video", "poll", "history"].includes(slot)) {
-          return sendJson(req, res, 400, { error: "Invalid captureId or slot", code: "INVALID_PARAMS" });
+          return reply(req, res, 400, { error: "Invalid captureId or slot", code: "INVALID_PARAMS" });
         }
         const capture = store.listCapturedRequests(50).find((c) => c.id === captureId);
-        if (!capture) return sendJson(req, res, 404, { error: "Captured request not found" });
+        if (!capture) return reply(req, res, 404, { error: "Captured request not found" });
 
         let bodyTemplate = capture.body;
         if (promptSample && bodyTemplate) {
@@ -402,27 +602,35 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         adapter = saveAdapter(config.adapterPath, {
           ...adapter,
           configured: Boolean(nextEndpoints.image || nextEndpoints.video),
+          drifted: false,
           endpoints: nextEndpoints,
         });
         broadcastUi("adapter_updated", adapter);
-        sendJson(req, res, 200, { ok: true, adapter });
+        reply(req, res, 200, { ok: true, adapter });
         return;
       }
 
-      sendJson(req, res, 404, { error: `Unknown route: ${req.method} ${pathname}` });
+      reply(req, res, 404, { error: `Unknown route: ${req.method} ${pathname}` });
     } catch (err: any) {
       const status =
         err?.code === "PAYLOAD_TOO_LARGE"
           ? 413
           : err?.code === "NO_SPEND_BLOCKED" || err?.code === "CREDIT_LIMIT_EXCEEDED"
             ? 403
-            : err?.name === "ZodError" || err instanceof SyntaxError
+            : err?.name === "ZodError" || err instanceof SyntaxError || err?.code === "INVALID_REFERENCE_PATH"
               ? 400
               : 500;
-      sendJson(req, res, status, {
-        error: err?.message || "Internal server error",
-        code: err?.code || err?.name || "INTERNAL_ERROR",
-      });
+      const extraHeaders = status === 413 ? { connection: "close" } : undefined;
+      reply(
+        req,
+        res,
+        status,
+        {
+          error: err?.message || "Internal server error",
+          code: err?.code || err?.name || "INTERNAL_ERROR",
+        },
+        extraHeaders
+      );
     }
   });
 
@@ -444,7 +652,7 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
 
     if (urlObj.pathname === "/ws/ui") {
       const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
-      if (origin && !isAllowedLocalOrigin(origin)) {
+      if (origin && !isAllowedLocalOrigin(origin, boundPort, false)) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
@@ -485,12 +693,15 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
       bridge.close();
       for (const s of uiSockets) {
         try {
-          s.close();
+          s.terminate();
         } catch {
           // ignore close error
         }
       }
       wss.close();
+      if (typeof server.closeAllConnections === "function") {
+        server.closeAllConnections();
+      }
       await new Promise<void>((resolve) => server.close(() => resolve()));
       store.close();
     },

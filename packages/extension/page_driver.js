@@ -534,12 +534,17 @@
           model: job.model,
           project_id: projectId,
           recaptcha_token: recaptchaToken,
-          seed: Math.floor(Math.random() * 2147483647),
+          count: job.count || 1,
+          duration_sec: job.duration_sec || 8,
+          upscale_4k: Boolean(job.upscale_4k),
+          seed: typeof job.seed === "number" ? job.seed : Math.floor(Math.random() * 2147483647),
           uuid1: crypto.randomUUID().toUpperCase(),
           uuid2: crypto.randomUUID().toUpperCase(),
           uuid3: crypto.randomUUID().toUpperCase(),
           reference_image_base64: referenceBlobs?.[0]?.base64 || "",
           reference_image_mime: referenceBlobs?.[0]?.mimeType || "image/png",
+          start_frame_base64: referenceBlobs?.[0]?.base64 || "",
+          end_frame_base64: referenceBlobs?.[1]?.base64 || "",
         };
 
         const url = deepReplace(ep.url, vars);
