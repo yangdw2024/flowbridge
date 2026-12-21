@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const PORT = Number(process.env.FLOWBRIDGE_PORT || 18765);
-export const DAEMON_BASE_URL = `http://127.0.0.1:${PORT}`;
+export const DAEMON_BASE_URL = (process.env.FLOWBRIDGE_DAEMON_URL || `http://127.0.0.1:${PORT}`).replace(/\/+$/, "");
 
 export async function isDaemonHealthy(): Promise<boolean> {
   try {

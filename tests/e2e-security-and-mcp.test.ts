@@ -18,7 +18,7 @@ afterEach(async () => {
   }
   while (tempDirs.length > 0) {
     const d = tempDirs.pop();
-    if (d && fs.existsSync(d)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    if (d && fs.existsSync(d)) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch { /* Windows SQLite handle release */ } }
   }
 });
 
@@ -179,6 +179,7 @@ describe("L2 / L4 / L5 E2E QA: Security Red-Teaming, Chinese Sandbox Path, and L
         ...process.env,
         FLOWBRIDGE_HOME: rootTmp,
         FLOWBRIDGE_DAEMON_URL: daemon.baseUrl,
+        FLOWBRIDGE_PORT: String(daemon.port),
       },
       stdio: ["pipe", "pipe", "pipe"],
     });
