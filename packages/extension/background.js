@@ -2,6 +2,87 @@ const DEFAULT_DAEMON_URL = "ws://127.0.0.1:18765/ws/extension";
 let ws = null;
 let reconnectTimer = null;
 let captureEnabled = false;
+let pairingPollTimer = null;
+let activePairing = null;
+
+function wsUrlToHttpBase(wsUrl) {
+  try {
+    const u = new URL(wsUrl || DEFAULT_DAEMON_URL);
+    return (u.protocol === "wss:" ? "https:" : "http:") + "//" + u.host;
+  } catch {
+    return "http://127.0.0.1:18765";
+  }
+}
+
+function stopBackgroundPairing() {
+  if (pairingPollTimer) {
+    clearInterval(pairingPollTimer);
+    pairingPollTimer = null;
+  }
+  activePairing = null;
+}
+
+async function focusOrOpenStudio(httpBase) {
+  try {
+    const tabs = await chrome.tabs.query({ url: [httpBase + "/*"] });
+    if (tabs.length > 0 && tabs[0].id) {
+      await chrome.tabs.update(tabs[0].id, { active: true });
+      if (tabs[0].windowId) {
+        try { await chrome.windows.update(tabs[0].windowId, { focused: true }); } catch {}
+      }
+      return;
+    }
+    await chrome.tabs.create({ url: httpBase, active: true });
+  } catch {}
+}
+
+async function startBackgroundPairing(daemonUrl) {
+  stopBackgroundPairing();
+  const targetWsUrl = (daemonUrl || DEFAULT_DAEMON_URL).trim();
+  const httpBase = wsUrlToHttpBase(targetWsUrl);
+  const reqRes = await fetch(httpBase + "/api/pairing/request", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ extensionVersion: chrome.runtime.getManifest().version, browser: "chrome" }),
+  });
+  const reqJson = await reqRes.json();
+  if (!reqRes.ok || !reqJson.requestId || !reqJson.code) {
+    throw new Error(reqJson.error || "HTTP " + reqRes.status);
+  }
+  const { requestId, code } = reqJson;
+  activePairing = { requestId, code, daemonUrl: targetWsUrl, httpBase, startedAt: Date.now() };
+  await focusOrOpenStudio(httpBase);
+
+  pairingPollTimer = setInterval(async () => {
+    if (!activePairing) return;
+    if (Date.now() - activePairing.startedAt > 120000) {
+      stopBackgroundPairing();
+      return;
+    }
+    try {
+      const claimRes = await fetch(activePairing.httpBase + "/api/pairing/claim", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ requestId: activePairing.requestId, code: activePairing.code }),
+      });
+      const claimJson = await claimRes.json();
+      if (claimRes.status === 200 && claimJson.approved && claimJson.token) {
+        const finalWsUrl = activePairing.daemonUrl;
+        stopBackgroundPairing();
+        await chrome.storage.local.set({ daemonUrl: finalWsUrl, token: claimJson.token });
+        if (ws) {
+          try { ws.close(); } catch {}
+          ws = null;
+        }
+        connect();
+      } else if (claimRes.status === 403) {
+        stopBackgroundPairing();
+      }
+    } catch {}
+  }, 1200);
+
+  return { ok: true, requestId, code };
+}
 
 async function getSettings() {
   const res = await chrome.storage.local.get(["daemonUrl", "token"]);
@@ -255,6 +336,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       connect();
       sendResponse({ ok: true });
     });
+    return true;
+  }
+
+  if (msg.type === "popup_start_pairing") {
+    startBackgroundPairing(msg.daemonUrl)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
 

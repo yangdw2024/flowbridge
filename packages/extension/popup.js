@@ -54,78 +54,26 @@ document.getElementById("saveBtn").addEventListener("click", () => {
   );
 });
 
-pairBtn.addEventListener("click", async () => {
-  stopPairingPoll();
-  const baseUrl = getDaemonHttpBase();
+pairBtn.addEventListener("click", () => {
   pairBtn.disabled = true;
-  msgEl.textContent = "正在向本地 Daemon 发起配对请求...";
-
-  try {
-    const reqRes = await fetch(`${baseUrl}/api/pairing/request`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: "{}",
-    });
-    const reqJson = await reqRes.json();
-    if (!reqRes.ok || !reqJson.requestId || !reqJson.code) {
-      throw new Error(reqJson.error || `HTTP ${reqRes.status}`);
-    }
-
-    const { requestId, code } = reqJson;
-    pairCodeEl.textContent = code;
-    pairHintEl.textContent = "请在 FlowBridge Studio 顶部横幅核对短码并点击「批准配对」...";
-    pairBox.classList.add("show");
-    msgEl.textContent = "等待 Studio 面板批准（2 分钟内有效）...";
-
-    const startedAt = Date.now();
-    pairingPollTimer = setInterval(async () => {
-      if (Date.now() - startedAt > 120000) {
-        stopPairingPoll();
-        pairBtn.disabled = false;
-        pairHintEl.textContent = "配对已超时，请重新点击一键短码配对。";
+  msgEl.textContent = "正在发起后台短码配对并自动切到 Studio...";
+  chrome.runtime.sendMessage(
+    {
+      type: "popup_start_pairing",
+      daemonUrl: daemonUrlEl.value.trim() || "ws://127.0.0.1:18765/ws/extension",
+    },
+    (res) => {
+      pairBtn.disabled = false;
+      if (chrome.runtime.lastError || !res?.ok) {
+        msgEl.textContent = "配对发起失败: " + (res?.error || chrome.runtime.lastError?.message || "请确认本地 Daemon 正在运行");
         return;
       }
-
-      try {
-        const claimRes = await fetch(`${baseUrl}/api/pairing/claim`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ requestId, code }),
-        });
-        const claimJson = await claimRes.json();
-        if (claimRes.status === 200 && claimJson.approved && claimJson.token) {
-          stopPairingPoll();
-          pairBtn.disabled = false;
-          tokenEl.value = claimJson.token;
-          pairHintEl.textContent = "配对成功，已自动保存 Token 并连接！";
-          chrome.runtime.sendMessage(
-            {
-              type: "popup_save_settings",
-              daemonUrl: daemonUrlEl.value.trim() || "ws://127.0.0.1:18765/ws/extension",
-              token: claimJson.token,
-            },
-            () => {
-              msgEl.textContent = "一键配对完成，正在连接本地 Daemon...";
-              setTimeout(() => {
-                chrome.runtime.sendMessage({ type: "popup_get_state" }, (state) => {
-                  if (state) render(state);
-                });
-              }, 800);
-            }
-          );
-        } else if (claimRes.status === 403) {
-          stopPairingPoll();
-          pairBtn.disabled = false;
-          pairHintEl.textContent = "配对请求已过期或被取消，请重试。";
-        }
-      } catch (err) {
-        msgEl.textContent = `轮询配对状态失败: ${err instanceof Error ? err.message : String(err)}`;
-      }
-    }, 1500);
-  } catch (err) {
-    pairBtn.disabled = false;
-    msgEl.textContent = `配对发起失败，请确认本地 Daemon 已启动: ${err instanceof Error ? err.message : String(err)}`;
-  }
+      pairCodeEl.textContent = res.code;
+      pairHintEl.textContent = "已自动切到 Studio：点顶部「允许配对」即可（关闭此弹窗不影响后台自动完成连接）";
+      pairBox.classList.add("show");
+      msgEl.textContent = "后台配对监听中，请点击 Studio 顶部「允许配对」...";
+    }
+  );
 });
 
 document.getElementById("openUiBtn").addEventListener("click", () => {
