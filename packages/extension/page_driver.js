@@ -287,6 +287,7 @@ function deepReplace(template, vars) {
       }
     } else {
       for (const img of document.querySelectorAll("img")) {
+        if (/video thumbnail/i.test(img.alt || "")) continue;
         const src = img.currentSrc || img.src;
         if (!src) continue;
         if (
@@ -336,6 +337,8 @@ function deepReplace(template, vars) {
   }
 
   function findSubmitButton(inputEl) {
+    const direct = document.querySelector('button[aria-label="Start generation"]:not([disabled])');
+    if (direct && direct.getAttribute("aria-disabled") !== "true") return direct;
     const inputRect = inputEl.getBoundingClientRect();
     const buttons = Array.from(document.querySelectorAll("button")).filter((btn) => {
       if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return false;
@@ -465,6 +468,10 @@ function deepReplace(template, vars) {
             code: "DOM_INPUT_NOT_FOUND",
           });
         }
+        const hint = [inputEl.getAttribute("aria-label"), inputEl.getAttribute("placeholder"), inputEl.getAttribute("data-placeholder")].filter(Boolean).join(" ").toLowerCase();
+        if (job.mode === "image" && (location.pathname.includes("/chat/") || hint.includes("describe your goal") || hint.includes("direct prompting"))) {
+          throw Object.assign(new Error("Flow tab is in Agent Chat mode (defaults to paid video). Open a /project/ tab and switch to /image (0 credits)."), { code: "FLOW_AGENT_CHAT_GUARD" });
+        }
         const beforeUrls = collectVisibleMediaUrls(job.mode);
         inputEl.focus();
         if (inputEl.tagName === "TEXTAREA" || inputEl.tagName === "INPUT") {
@@ -483,43 +490,77 @@ function deepReplace(template, vars) {
           document.execCommand("insertText", false, job.prompt);
           inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
         }
-        return { beforeUrls };
+        const submitBtn = findSubmitButton(inputEl);
+        const sr = submitBtn ? submitBtn.getBoundingClientRect() : null;
+        const submitPoint = sr && sr.width > 0 ? { x: sr.x + sr.width / 2, y: sr.y + sr.height / 2 } : null;
+        return { beforeUrls, submitPoint };
+      }
+
+      if (method === "dom_click_submit") {
+        const inputEl = findPromptInput();
+        const btn = inputEl ? findSubmitButton(inputEl) : document.querySelector('button[aria-label="Start generation"]:not([disabled])');
+        if (!btn) {
+          throw Object.assign(new Error("Could not locate Flow Start generation submit button"), { code: "DOM_SUBMIT_NOT_FOUND" });
+        }
+        btn.click();
+        return { clicked: true };
       }
 
       if (method === "dom_wait_for_media") {
         const { job, beforeUrls: beforeArr } = params;
         const beforeUrls = new Set(beforeArr || []);
-        const deadline = Date.now() + 50_000;
-        let newUrls = [];
-        while (Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 900));
-          const current = collectVisibleMediaUrls(job.mode);
-          const diff = current.filter((u) => !beforeUrls.has(u));
-          if (diff.length > 0) {
-            await new Promise((r) => setTimeout(r, 1200));
-            newUrls = collectVisibleMediaUrls(job.mode).filter((u) => !beforeUrls.has(u));
-            break;
-          }
-        }
-        if (!newUrls.length) {
-          throw Object.assign(new Error("DOM submission timed out waiting for generated media"), {
-            code: "DOM_GENERATION_TIMEOUT",
-          });
-        }
-        const inlineBase64Media = [];
-        const mediaUrls = [];
-        for (const u of newUrls) {
-          try {
-            inlineBase64Media.push(await urlToInlineBase64(u));
-          } catch {
-            mediaUrls.push(u);
-          }
-        }
+        const targetCount = Math.max(1, Number(job.count || 1));
+        const newUrls = await new Promise((resolve, reject) => {
+          let done = false;
+          let firstSeenAt = 0;
+          let settleTimer = null;
+          const finish = (urls) => {
+            if (done) return;
+            done = true;
+            clearInterval(pollTimer);
+            clearTimeout(hardTimer);
+            if (settleTimer) clearTimeout(settleTimer);
+            observer.disconnect();
+            document.removeEventListener("load", check, true);
+            resolve(urls);
+          };
+          const check = () => {
+            if (done) return;
+            const diff = collectVisibleMediaUrls(job.mode).filter((u) => !beforeUrls.has(u));
+            if (diff.length >= targetCount) {
+              finish(diff);
+              return;
+            }
+            if (diff.length > 0 && !firstSeenAt) {
+              firstSeenAt = Date.now();
+              settleTimer = setTimeout(() => {
+                const finalDiff = collectVisibleMediaUrls(job.mode).filter((u) => !beforeUrls.has(u));
+                finish(finalDiff.length ? finalDiff : diff);
+              }, 12_000);
+            }
+          };
+          const observer = new MutationObserver(check);
+          observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "srcset"] });
+          document.addEventListener("load", check, true);
+          const pollTimer = setInterval(check, 1000);
+          const hardTimer = setTimeout(() => {
+            if (done) return;
+            const diff = collectVisibleMediaUrls(job.mode).filter((u) => !beforeUrls.has(u));
+            if (diff.length > 0) { finish(diff); return; }
+            done = true;
+            clearInterval(pollTimer);
+            if (settleTimer) clearTimeout(settleTimer);
+            observer.disconnect();
+            document.removeEventListener("load", check, true);
+            reject(Object.assign(new Error("DOM submission timed out waiting for generated media"), { code: "DOM_GENERATION_TIMEOUT" }));
+          }, 155_000);
+          check();
+        });
         return {
           remoteJobId: `dom_${Date.now()}`,
           remoteProjectId: detectProjectId() || undefined,
-          mediaUrls,
-          inlineBase64Media,
+          mediaUrls: newUrls,
+          inlineBase64Media: [],
         };
       }
 

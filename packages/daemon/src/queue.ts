@@ -512,7 +512,7 @@ export class JobQueue {
           adapter,
           referenceBlobs,
         },
-        180_000
+        210_000
       );
     } catch (err: any) {
       const ambiguous =

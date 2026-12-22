@@ -198,7 +198,20 @@ async function getPrimaryFlowTab() {
       { code: "NO_FLOW_TAB" }
     );
   }
-  return tabs.find((t) => t.active) || tabs[0];
+  const nonChat = tabs.filter((t) => !(t.url || "").includes("/chat/"));
+  const pool = nonChat.length ? nonChat : tabs;
+  return pool.find((t) => t.active) || pool[0];
+}
+
+async function clickPointTrusted(tabId, x, y) {
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+  } finally {
+    try { await chrome.debugger.detach(target); } catch {}
+  }
 }
 
 async function pressEnterTrusted(tabId) {
@@ -269,9 +282,13 @@ async function handleRpc(req) {
       const job = req.params?.job;
       const ep = job?.mode === "video" ? adapter?.endpoints?.video : adapter?.endpoints?.image;
       if (adapter?.driverMode === "dom" || !ep) {
-        const { beforeUrls } = await runInMainWorld(tab.id, "dom_fill_prompt", { job });
+        const { beforeUrls, submitPoint } = await runInMainWorld(tab.id, "dom_fill_prompt", { job });
         await new Promise((r) => setTimeout(r, 250));
-        await pressEnterTrusted(tab.id);
+        if (submitPoint && submitPoint.x > 0 && submitPoint.y > 0) {
+          await clickPointTrusted(tab.id, submitPoint.x, submitPoint.y);
+        } else {
+          await pressEnterTrusted(tab.id);
+        }
         const result = await runInMainWorld(tab.id, "dom_wait_for_media", { job, beforeUrls });
         sendWs({ type: "rpc_response", id: req.id, ok: true, result });
         return;
