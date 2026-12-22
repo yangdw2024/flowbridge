@@ -380,6 +380,7 @@ if (chrome.webRequest?.onBeforeRequest) {
       if (!captureEnabled) return;
       if (details.method !== "POST") return;
       const url = details.url || "";
+      if (!url.includes("flow.google.com/") && !url.includes("aisandbox-pa.googleapis.com/")) return;
       if (url.includes("play.google.com/log") || url.includes("analytics")) return;
 
       let rawBody = "";

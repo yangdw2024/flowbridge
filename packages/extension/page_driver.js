@@ -13,7 +13,9 @@
     }, obj);
   }
 
-  function deepReplace(template, vars) {
+  function refreshBatchexecuteUrl(rawUrl){try{const u=new URL(rawUrl);if(u.pathname.includes("batchexecute")&&window.WIZ_global_data){if(window.WIZ_global_data.cfb2h)u.searchParams.set("bl",String(window.WIZ_global_data.cfb2h));if(window.WIZ_global_data.FdrFJe)u.searchParams.set("f.sid",String(window.WIZ_global_data.FdrFJe));u.searchParams.set("_reqid",String(Math.floor(100000+Math.random()*899999)));}return u.toString();}catch{return rawUrl;}}
+
+function deepReplace(template, vars) {
     if (typeof template === "string") {
       return template.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_, key) => {
         return vars[key] !== undefined ? String(vars[key]) : `{{${key}}}`;
@@ -361,6 +363,8 @@
       });
     }
 
+    const hint=[inputEl.getAttribute("aria-label"),inputEl.getAttribute("placeholder"),inputEl.getAttribute("data-placeholder")].filter(Boolean).join(" ").toLowerCase();
+    if(job.mode==="image"&&(hint.includes("describe your goal")||hint.includes("direct prompting"))){throw Object.assign(new Error("Flow input is in Agent Chat mode (defaults to paid video). Switch to / direct prompting or calibrate batchexecute RPC."),{code:"FLOW_AGENT_CHAT_GUARD"});}
     const beforeUrls = new Set(collectVisibleMediaUrls(job.mode));
 
     inputEl.focus();
@@ -547,7 +551,7 @@
           end_frame_base64: referenceBlobs?.[1]?.base64 || "",
         };
 
-        const url = deepReplace(ep.url, vars);
+        const url = refreshBatchexecuteUrl(deepReplace(ep.url, vars));
         const headers = deepReplace(ep.headers || { "content-type": "application/json" }, vars);
         const bodyObj = ep.bodyTemplate !== undefined ? deepReplace(ep.bodyTemplate, vars) : undefined;
         if (bodyObj && typeof bodyObj === "object" && "at" in bodyObj && window.WIZ_global_data?.SNlM0e) {
@@ -625,7 +629,7 @@
           remote_job_id: job.remote_job_id || "",
           project_id: job.remote_project_id || detectProjectId(),
         };
-        const url = deepReplace(ep.url, vars);
+        const url = refreshBatchexecuteUrl(deepReplace(ep.url, vars));
         const headers = deepReplace(ep.headers || { "content-type": "application/json" }, vars);
         const bodyObj = ep.bodyTemplate !== undefined ? deepReplace(ep.bodyTemplate, vars) : undefined;
         if (bodyObj && typeof bodyObj === "object" && "at" in bodyObj && window.WIZ_global_data?.SNlM0e) {
