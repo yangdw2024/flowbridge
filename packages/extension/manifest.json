@@ -16,7 +16,8 @@
     "https://labs.google/*",
     "https://*.googleapis.com/*",
     "https://*.google.com/*",
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "https://*.googleusercontent.com/*"
   ],
   "background": {
     "service_worker": "background.js",

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -591,7 +592,29 @@ export class JobQueue {
       }>("poll_generation", { job: current, adapter }, 30_000);
 
       if (pollRes.state === "done" && pollRes.mediaUrls?.length) {
-        await this.downloadMediaList(current, pollRes.mediaUrls);
+        let finalUrls = [...pollRes.mediaUrls];
+        if (current.mode === "image" && adapter.driverMode === "api" && current.count > finalUrls.length) {
+          const extraNeeded = current.count - finalUrls.length;
+          const extraResults = await Promise.all(
+            Array.from({ length: extraNeeded }, async () => {
+              try {
+                const sub = await this.bridge.call<{ remoteJobId?: string; remoteProjectId?: string; mediaUrls?: string[] }>("submit_generation", { job: { ...current, seed: Math.floor(Math.random() * 2147483647) }, adapter, referenceBlobs: [] }, 60_000);
+                if (sub?.mediaUrls?.length) return sub.mediaUrls[0];
+                if (!sub?.remoteJobId) return null;
+                const subJob = { ...current, remote_job_id: sub.remoteJobId, remote_project_id: sub.remoteProjectId || current.remote_project_id };
+                for (let k = 0; k < 60; k++) {
+                  await new Promise((r) => setTimeout(r, 3000));
+                  const pr = await this.bridge.call<{ state: string; mediaUrls?: string[] }>("poll_generation", { job: subJob, adapter }, 30_000);
+                  if (pr.state === "done" && pr.mediaUrls?.length) return pr.mediaUrls[0];
+                  if (pr.state === "failed") return null;
+                }
+              } catch { return null; }
+              return null;
+            })
+          );
+          for (const u of extraResults) if (u && !finalUrls.includes(u)) finalUrls.push(u);
+        }
+        await this.downloadMediaList(current, finalUrls);
         return;
       }
 
@@ -697,10 +720,15 @@ export class JobQueue {
         buffer = Buffer.from(blobRes.base64, "base64");
         mimeType = blobRes.mimeType || (job.mode === "video" ? "video/mp4" : "image/png");
       } catch {
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`Failed to download media (${resp.status}) from ${url}`);
-        mimeType = resp.headers.get("content-type") || (job.mode === "video" ? "video/mp4" : "image/png");
-        buffer = Buffer.from(await resp.arrayBuffer());
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`Failed to download media (${resp.status}) from ${url}`);
+          mimeType = resp.headers.get("content-type") || (job.mode === "video" ? "video/mp4" : "image/png");
+          buffer = Buffer.from(await resp.arrayBuffer());
+        } catch {
+          buffer = execFileSync(process.platform === "win32" ? "curl.exe" : "curl", ["-fsSL", "--max-time", "60", url], { maxBuffer: 64 * 1024 * 1024 });
+          mimeType = /\.webp(\?|$)/i.test(url) ? "image/webp" : /\.jpe?g(\?|$)/i.test(url) ? "image/jpeg" : /\.mp4(\?|$)/i.test(url) ? "video/mp4" : (job.mode === "video" ? "video/mp4" : "image/png");
+        }
       }
 
       const ext = extFromMime(mimeType, job.mode);

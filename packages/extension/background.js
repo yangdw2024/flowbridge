@@ -264,6 +264,36 @@ async function handleRpc(req) {
       return;
     }
 
+    if (req.method === "reload_extension") {
+      sendWs({ type: "rpc_response", id: req.id, ok: true, result: { reloading: true } });
+      setTimeout(() => chrome.runtime.reload(), 150);
+      return;
+    }
+
+    if (req.method === "fetch_media_blob") {
+      const rawUrl = String(req.params?.url || "");
+      const candidates = rawUrl.includes("lh3.googleusercontent.com/asb/") && !/=[sw]\d+/i.test(rawUrl) ? [rawUrl + "=s0", rawUrl] : [rawUrl];
+      let lastErr = null;
+      for (const targetUrl of candidates) {
+        try {
+          const resp = await fetch(targetUrl, { credentials: "include", redirect: "follow" });
+          if (!resp.ok) throw new Error(`SW media fetch HTTP ${resp.status}`);
+          const buf = new Uint8Array(await resp.arrayBuffer());
+          let bin = "";
+          const chunk = 0x8000;
+          for (let i = 0; i < buf.length; i += chunk) {
+            bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+          }
+          const mimeType = resp.headers.get("content-type") || "image/png";
+          sendWs({ type: "rpc_response", id: req.id, ok: true, result: { base64: btoa(bin), mimeType } });
+          return;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error("SW fetch_media_blob failed");
+    }
+
     if (req.method === "set_capture_mode") {
       captureEnabled = Boolean(req.params?.enabled);
       const tabs = await findFlowTabs();

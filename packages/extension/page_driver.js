@@ -303,7 +303,12 @@ function deepReplace(template, vars) {
   }
 
   async function urlToInlineBase64(url) {
-    const resp = await fetch(url, { credentials: "include" });
+    let resp;
+    try {
+      resp = await fetch(url, { credentials: "include" });
+    } catch {
+      resp = await fetch(url, { credentials: "omit" });
+    }
     if (!resp.ok) throw new Error(`Media fetch HTTP ${resp.status}`);
     const blob = await resp.blob();
     const dataUrl = await new Promise((resolve, reject) => {
