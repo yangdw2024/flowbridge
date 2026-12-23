@@ -208,12 +208,24 @@ async function runInMainWorld(tabId, method, params) {
 }
 
 async function getPrimaryFlowTab() {
-  const tabs = await findFlowTabs();
+  let tabs = await findFlowTabs();
   if (!tabs.length) {
-    throw Object.assign(
-      new Error("No Google Flow tab is open. Please open https://flow.google.com in Chrome."),
-      { code: "NO_FLOW_TAB" }
-    );
+    const created = await chrome.tabs.create({ url: "https://flow.google.com/project/6a9d458c-dae0-4770-b31f-fe6cb308af8b", active: false });
+    if (created?.id) {
+      await new Promise((resolve) => {
+        const onUpd = (id, info) => { if (id === created.id && info.status === "complete") { chrome.tabs.onUpdated.removeListener(onUpd); resolve(); } };
+        chrome.tabs.onUpdated.addListener(onUpd);
+        setTimeout(() => { chrome.tabs.onUpdated.removeListener(onUpd); resolve(); }, 15000);
+      });
+      await new Promise((r) => setTimeout(r, 2500));
+      tabs = await findFlowTabs();
+    }
+    if (!tabs.length) {
+      throw Object.assign(
+        new Error("No Google Flow tab is open. Please open https://flow.google.com in Chrome."),
+        { code: "NO_FLOW_TAB" }
+      );
+    }
   }
   const nonChat = tabs.filter((t) => !(t.url || "").includes("/chat/"));
   const pool = nonChat.length ? nonChat : tabs;
