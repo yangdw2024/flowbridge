@@ -17,7 +17,10 @@
     "https://*.googleapis.com/*",
     "https://*.google.com/*",
     "http://127.0.0.1/*",
-    "https://*.googleusercontent.com/*"
+    "https://*.googleusercontent.com/*",
+    "https://*.googlevideo.com/*",
+    "https://*.fife.usercontent.google.com/*",
+    "https://*.gvt1.com/*"
   ],
   "background": {
     "service_worker": "background.js",

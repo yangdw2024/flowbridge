@@ -305,24 +305,40 @@ async function handleRpc(req) {
 
     if (req.method === "fetch_media_blob") {
       const rawUrl = String(req.params?.url || "");
-      const candidates = rawUrl.includes("lh3.googleusercontent.com/asb/") && !/=[sw]\d+/i.test(rawUrl) ? [rawUrl + "=s0", rawUrl] : [rawUrl];
+      const isFifeVideo = rawUrl.includes("lh3.googleusercontent.com/asb/") && /=(?:dv|mm,[\d,]+)$/i.test(rawUrl);
+      const baseFife = isFifeVideo ? rawUrl.replace(/=(?:dv|mm,[\d,]+)$/i, "") : rawUrl;
+      const candidates = isFifeVideo
+        ? [baseFife + "=mm,22,18,15", baseFife + "=mm,18,15", baseFife + "=m37", baseFife + "=m22", baseFife + "=m18", baseFife + "=dv", baseFife + "=d"]
+        : rawUrl.includes("lh3.googleusercontent.com/asb/") && !/=(?:[sw]\d+|d|dv|m\d+)$/i.test(rawUrl)
+          ? [rawUrl + "=s0", rawUrl]
+          : [rawUrl];
       let lastErr = null;
+      let fallbackResult = null;
       for (const targetUrl of candidates) {
         try {
           const resp = await fetch(targetUrl, { credentials: "include", redirect: "follow" });
           if (!resp.ok) throw new Error(`SW media fetch HTTP ${resp.status}`);
+          const mimeType = resp.headers.get("content-type") || "application/octet-stream";
           const buf = new Uint8Array(await resp.arrayBuffer());
           let bin = "";
           const chunk = 0x8000;
           for (let i = 0; i < buf.length; i += chunk) {
             bin += String.fromCharCode(...buf.subarray(i, i + chunk));
           }
-          const mimeType = resp.headers.get("content-type") || "image/png";
-          sendWs({ type: "rpc_response", id: req.id, ok: true, result: { base64: btoa(bin), mimeType } });
+          const resObj = { base64: btoa(bin), mimeType };
+          if (isFifeVideo && !mimeType.toLowerCase().startsWith("video/") && buf.length < 500_000) {
+            fallbackResult = resObj;
+            continue;
+          }
+          sendWs({ type: "rpc_response", id: req.id, ok: true, result: resObj });
           return;
         } catch (e) {
           lastErr = e;
         }
+      }
+      if (fallbackResult) {
+        sendWs({ type: "rpc_response", id: req.id, ok: true, result: fallbackResult });
+        return;
       }
       throw lastErr || new Error("SW fetch_media_blob failed");
     }
