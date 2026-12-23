@@ -550,6 +550,12 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/extension/reload") {
+        const result = await bridge.call("reload_extension", {}, 5_000);
+        reply(req, res, 200, { ok: true, result });
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/capture/toggle") {
         const body = await readJsonBody(req);
         const enabled = Boolean(body.enabled);

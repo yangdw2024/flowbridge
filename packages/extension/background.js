@@ -157,7 +157,24 @@ async function findFlowTabs() {
   });
 }
 
+async function wakeTabIfDiscarded(tabId) {
+  const t = await chrome.tabs.get(tabId);
+  if (!t.discarded) return;
+  await new Promise((resolve) => {
+    const onUpd = (id, info) => {
+      if (id === tabId && info.status === "complete") {
+        chrome.tabs.onUpdated.removeListener(onUpd);
+        resolve();
+      }
+    };
+    chrome.tabs.onUpdated.addListener(onUpd);
+    chrome.tabs.reload(tabId).catch(() => resolve());
+    setTimeout(() => { chrome.tabs.onUpdated.removeListener(onUpd); resolve(); }, 15000);
+  });
+}
+
 async function runInMainWorld(tabId, method, params) {
+  await wakeTabIfDiscarded(tabId);
   await chrome.scripting.executeScript({
     target: { tabId },
     world: "MAIN",
@@ -248,6 +265,10 @@ async function handleRpc(req) {
       const tabInfos = [];
       for (const tab of tabs) {
         if (!tab.id) continue;
+        if (tab.discarded) {
+          tabInfos.push({ tabId: tab.id, url: tab.url || "", loggedIn: true, hasRecaptcha: false, discarded: true });
+          continue;
+        }
         try {
           const info = await runInMainWorld(tab.id, "get_tab_info", {});
           tabInfos.push({ tabId: tab.id, ...info });

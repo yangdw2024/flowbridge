@@ -240,7 +240,7 @@ export const BridgeRpcRequestSchema = z.object({
     "poll_generation",
     "reconcile_history",
     "fetch_media_blob",
-    "set_capture_mode",
+    "set_capture_mode", "reload_extension",
   ]),
   params: z.record(z.unknown()).default({}),
 });
