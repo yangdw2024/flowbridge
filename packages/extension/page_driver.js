@@ -1,6 +1,6 @@
 (function () {
-  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.26") return;
-  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.26";
+  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.27") return;
+  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.27";
 
   let captureEnabled = false;
   let originalFetch = null;
@@ -646,18 +646,29 @@ function deepReplace(template, vars) {
 
     const pillBtn = findNearBtn(/Settings trigger|Nano Banana|Omni|Veo|9:16|16:9|Video/i);
     if (pillBtn) {
-      pillBtn.click();
-      await sleep(320);
-      await clickByText(/^\s*Video\s*$/i);
-      await clickByText(job.aspect_ratio === "9:16" ? /9:16|Portrait/i : /16:9|Landscape/i);
       const cnt = Math.min(4, Math.max(1, Number(job.count || 2)));
-      await clickByText(new RegExp("^\\s*x" + cnt + "\\s*$", "i"));
-      const stillOpen = Array.from(document.querySelectorAll("button")).some(
+      const pillTxt = (pillBtn.textContent || "").replace(/\s+/g, " ").trim();
+      const wantArRe = job.aspect_ratio === "9:16" ? /9[:_]16|Portrait/i : /16[:_]9|Landscape/i;
+      const isPopoverOpen = () => Array.from(document.querySelectorAll("button")).some(
         (b) => isVisible(b) && /^\s*x4\s*$/i.test((b.textContent || "").trim())
       );
-      if (stillOpen) {
-        pillBtn.click();
-        await sleep(250);
+      const alreadyConfigured = /Omni|Veo/i.test(pillTxt) && wantArRe.test(pillTxt) && new RegExp("\\bx" + cnt + "\\b", "i").test(pillTxt);
+      if (!alreadyConfigured || isPopoverOpen()) {
+        if (!isPopoverOpen()) {
+          pillBtn.click();
+          await sleep(320);
+        }
+        await clickByText(/^\s*Video\s*$/i);
+        await clickByText(job.aspect_ratio === "9:16" ? /9:16|Portrait/i : /16:9|Landscape/i);
+        await clickByText(new RegExp("^\\s*x" + cnt + "\\s*$", "i"));
+        if (isPopoverOpen()) {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+          await sleep(120);
+          if (isPopoverOpen()) {
+            pillBtn.click();
+            await sleep(250);
+          }
+        }
       }
     }
 
@@ -821,6 +832,16 @@ function deepReplace(template, vars) {
           const txt = await resp.clone().text();
           pushCaptured(resp.status, txt);
         } catch {}
+      } else if (!settleDone && /rpcids=WuwhI/i.test(url)) {
+        try {
+          const txt = await resp.clone().text();
+          const projId = (detectProjectId() || "").toLowerCase();
+          const uuids = (txt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [])
+            .filter((u) => u.toLowerCase() !== projId);
+          if (uuids.length > 0) {
+            pushCaptured(resp.status, txt);
+          }
+        } catch {}
       } else if (!settleDone && /rpcids=(?:iFxMud|vrrFtb|bOKtO)/i.test(url)) {
         try {
           const txt = await resp.clone().text();
@@ -917,7 +938,7 @@ function deepReplace(template, vars) {
       }
       const clickedLabel = ((submitBtn.getAttribute("aria-label") || "") + " " + (submitBtn.textContent || "")).trim().slice(0, 40);
       submitBtn.click();
-      captureRes = await Promise.race([capturePromise, sleep(20000).then(() => null)]);
+      captureRes = await Promise.race([capturePromise, sleep(30000).then(() => null)]);
       if (!captureRes || !captureRes.text) {
         throw Object.assign(
           new Error(`Video composer submit timed out waiting for YhhmEf (clicked="${clickedLabel}", pill="${(pillBtn?.textContent || "").trim().slice(0, 40)}", seenRpcs=[${seenRpcs.join(",")}])`),
