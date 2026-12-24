@@ -529,6 +529,12 @@ async function handleRpc(req) {
         sendWs({ type: "rpc_response", id: req.id, ok: true, result: directRes.result });
         return;
       }
+      if (directRes && !directRes.handled && (directRes.needsTabReload || directRes.reason === "recaptcha_empty")) {
+        throw Object.assign(
+          new Error(`Flow reCAPTCHA cooldown required (${directRes.reason || "PUBLIC_ERROR_UNUSUAL_ACTIVITY"})`),
+          { code: "RECAPTCHA_UNUSUAL_ACTIVITY" }
+        );
+      }
       // 2) Pure MAIN-world DOM composer fallback (NEVER attach chrome.debugger, which taints reCAPTCHA Enterprise!)
       const result = await runInMainWorld(activeTab.id, "submit_generation", {
         ...req.params,
