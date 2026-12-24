@@ -374,28 +374,8 @@ async function cdpInsertPromptAndClickSubmit(tabId, text, inputPoint, clearBefor
     await new Promise((r) => setTimeout(r, 450));
 
     // Query exact coordinates of `button[aria-label="Start generation"]:not([disabled])` (never matching random arrow_forward buttons!)
-    const submitTarget = await runInMainWorld(tabId, "click_video_submit_dom", {});
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: Math.round(submitTarget.point.x),
-      y: Math.round(submitTarget.point.y),
-    });
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: Math.round(submitTarget.point.x),
-      y: Math.round(submitTarget.point.y),
-      button: "left",
-      clickCount: 1,
-    });
-    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: Math.round(submitTarget.point.x),
-      y: Math.round(submitTarget.point.y),
-      button: "left",
-      clickCount: 1,
-    });
+    await runInMainWorld(tabId, "click_video_submit_dom", {});
     await new Promise((r) => setTimeout(r, 250));
-    return submitTarget;
   } finally {
     try {
       await chrome.debugger.detach(target);
@@ -471,6 +451,14 @@ async function handleRpc(req) {
     }
 
     if (req.method === "reload_extension") {
+      if (req.params?.refreshFlowTab) {
+        const tabs = await findFlowTabs();
+        for (const t of tabs) {
+          if ((t.url || "").startsWith("https://flow.google.com/")) {
+            await replaceRefusedTabInBackground(t).catch(() => undefined);
+          }
+        }
+      }
       sendWs({ type: "rpc_response", id: req.id, ok: true, result: { reloading: true } });
       setTimeout(() => chrome.runtime.reload(), 150);
       return;
@@ -530,7 +518,7 @@ async function handleRpc(req) {
 
     const tab = await getPrimaryFlowTab(req.params?.job?.remote_project_id);
     if (req.method === "submit_generation" && req.params?.job?.mode === "video") {
-      // Try pure direct-HTTP batchexecute first (zero UI clicks, zero debugger attach, 100% background-safe for i2v & t2v!)
+      // 1) Pure direct-HTTP batchexecute (zero UI clicks, zero CDP debugger attach -> keeps reCAPTCHA 100% untainted!)
       let activeTab = tab;
       let directRes = await runInMainWorld(activeTab.id, "try_direct_http_video", req.params);
       if (directRes && !directRes.handled && directRes.needsTabReload) {
@@ -541,11 +529,10 @@ async function handleRpc(req) {
         sendWs({ type: "rpc_response", id: req.id, ok: true, result: directRes.result });
         return;
       }
-      const prep = await runInMainWorld(activeTab.id, "prepare_video_composer", req.params);
-      await cdpInsertPromptAndClickSubmit(activeTab.id, prep.textToInsert, prep.inputPoint, prep.clearBeforeInsert);
-      const result = await runInMainWorld(activeTab.id, "await_video_submit_capture", {
-        job: req.params.job,
-        prep,
+      // 2) Pure MAIN-world DOM composer fallback (NEVER attach chrome.debugger, which taints reCAPTCHA Enterprise!)
+      const result = await runInMainWorld(activeTab.id, "submit_generation", {
+        ...req.params,
+        directFallback: directRes,
       });
       sendWs({ type: "rpc_response", id: req.id, ok: true, result });
       return;

@@ -1,6 +1,6 @@
 (function () {
-  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.60") return;
-  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.60";
+  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.62") return;
+  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.62";
 
   let captureEnabled = false;
   let originalFetch = null;
@@ -1311,6 +1311,22 @@ function deepReplace(template, vars) {
                       settleDone = true;
                       resolveCapture({ status: resp.status, text: matched.join(" ") });
                     }
+                  } else if (/vrrFtb|bOKtO/i.test(rpcId) && promptProbe) {
+                    const low = txt.toLowerCase();
+                    const matched = [];
+                    let pos = 0;
+                    const pIdLow = (detectProjectId() || "").toLowerCase();
+                    while ((pos = low.indexOf(promptProbe, pos)) !== -1) {
+                      const ctxSlice = txt.slice(Math.max(0, pos - 260), pos);
+                      const uList = ctxSlice.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [];
+                      const jid = uList.find((u) => u.toLowerCase() !== pIdLow);
+                      if (jid && !matched.includes(jid)) matched.push(jid);
+                      pos += promptProbe.length;
+                    }
+                    if (matched.length > 0) {
+                      settleDone = true;
+                      resolveCapture({ status: resp.status, text: matched.join(" ") });
+                    }
                   }
                 } else {
                   rpcPreviews.push(`REST:${resp.status}:${txt.replace(/\s+/g, " ").slice(0, 200)}`);
@@ -1745,6 +1761,7 @@ function deepReplace(template, vars) {
         btn.scrollIntoView({ block: "center" });
         const r = btn.getBoundingClientRect();
         const label = ((btn.getAttribute("aria-label") || "") + " " + (btn.textContent || "")).replace(/\s+/g, " ").trim().slice(0, 40);
+        btn.click();
         return {
           clicked: false,
           label,
