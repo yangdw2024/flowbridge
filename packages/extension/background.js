@@ -157,9 +157,7 @@ async function findFlowTabs() {
   });
 }
 
-async function wakeTabIfDiscarded(tabId) {
-  const t = await chrome.tabs.get(tabId);
-  if (!t.discarded) return;
+async function waitTabComplete(tabId, timeoutMs = 15000) {
   await new Promise((resolve) => {
     const onUpd = (id, info) => {
       if (id === tabId && info.status === "complete") {
@@ -168,9 +166,40 @@ async function wakeTabIfDiscarded(tabId) {
       }
     };
     chrome.tabs.onUpdated.addListener(onUpd);
-    chrome.tabs.reload(tabId).catch(() => resolve());
-    setTimeout(() => { chrome.tabs.onUpdated.removeListener(onUpd); resolve(); }, 15000);
+    setTimeout(() => {
+      chrome.tabs.onUpdated.removeListener(onUpd);
+      resolve();
+    }, timeoutMs);
   });
+}
+
+async function reloadTabAndWait(tabId) {
+  const p = waitTabComplete(tabId, 15000);
+  await chrome.tabs.reload(tabId).catch(() => undefined);
+  await p;
+}
+
+async function replaceRefusedTabInBackground(tab) {
+  const targetUrl = String(tab?.url || "https://flow.google.com/");
+  const createOpts = { url: targetUrl, active: tab?.active !== false };
+  if (typeof tab?.windowId === "number") createOpts.windowId = tab.windowId;
+  const fresh = await chrome.tabs.create(createOpts);
+  if (!fresh?.id) {
+    await reloadTabAndWait(tab.id);
+    return tab;
+  }
+  await waitTabComplete(fresh.id, 18000);
+  await new Promise((r) => setTimeout(r, 2600));
+  if (tab?.id && tab.id !== fresh.id) {
+    await chrome.tabs.remove(tab.id).catch(() => undefined);
+  }
+  return await chrome.tabs.get(fresh.id).catch(() => fresh);
+}
+
+async function wakeTabIfDiscarded(tabId) {
+  const t = await chrome.tabs.get(tabId);
+  if (!t.discarded) return;
+  await reloadTabAndWait(tabId);
 }
 
 async function runInMainWorld(tabId, method, params) {
@@ -207,16 +236,89 @@ async function runInMainWorld(tabId, method, params) {
   return outcome.value;
 }
 
-async function getPrimaryFlowTab() {
+async function ensureTabInProject(tab) {
+  const url = String(tab?.url || "");
+  const m = url.match(/\/project\/([0-9a-f-]{36})/i);
+  if (m) {
+    await chrome.storage.local.set({ lastProjectId: m[1] }).catch(() => undefined);
+    return tab;
+  }
+  if (!url.startsWith("https://flow.google.com")) return tab;
+
+  // 1) Check runtime-cached lastProjectId in this Chrome profile
+  const stored = await chrome.storage.local.get(["lastProjectId"]).catch(() => ({}));
+  let targetProjectUrl =
+    typeof stored?.lastProjectId === "string" && /^[0-9a-f-]{36}$/i.test(stored.lastProjectId)
+      ? `https://flow.google.com/project/${stored.lastProjectId}`
+      : "";
+
+  // 2) Otherwise discover the most recent project link (or click New project) from the Flow dashboard DOM
+  if (!targetProjectUrl) {
+    const probe = await chrome.scripting
+      .executeScript({
+        target: { tabId: tab.id },
+        world: "MAIN",
+        func: async () => {
+          const findHref = () => {
+            const a = Array.from(document.querySelectorAll('a[href*="/project/"]')).find((el) =>
+              /\/project\/[0-9a-f-]{36}/i.test(el.getAttribute("href") || "")
+            );
+            return a ? new URL(a.getAttribute("href"), location.origin).toString() : "";
+          };
+          let href = findHref();
+          if (href) return { href, clickedNew: false };
+          // Also check project list RPC or click first project card / New project button
+          const card = Array.from(document.querySelectorAll("a, button, [role='button'], [role='link']")).find((el) => {
+            const t = (el.innerText || el.textContent || "").trim();
+            return /new project/i.test(t);
+          });
+          if (card) {
+            card.click();
+            return { href: "", clickedNew: true };
+          }
+          return { href: "", clickedNew: false };
+        },
+      })
+      .catch(() => []);
+    const res = probe?.[0]?.result;
+    if (res?.href) {
+      targetProjectUrl = res.href;
+    } else if (res?.clickedNew) {
+      await new Promise((r) => setTimeout(r, 3500));
+      const updated = await chrome.tabs.get(tab.id).catch(() => tab);
+      const m2 = String(updated?.url || "").match(/\/project\/([0-9a-f-]{36})/i);
+      if (m2) {
+        await chrome.storage.local.set({ lastProjectId: m2[1] }).catch(() => undefined);
+      }
+      return updated;
+    }
+  }
+
+  if (targetProjectUrl) {
+    const p = waitTabComplete(tab.id, 15000);
+    await chrome.tabs.update(tab.id, { url: targetProjectUrl });
+    await p;
+    await new Promise((r) => setTimeout(r, 2500));
+    const updated = await chrome.tabs.get(tab.id).catch(() => tab);
+    const m3 = String(updated?.url || "").match(/\/project\/([0-9a-f-]{36})/i);
+    if (m3) {
+      await chrome.storage.local.set({ lastProjectId: m3[1] }).catch(() => undefined);
+    }
+    return updated;
+  }
+  return tab;
+}
+
+async function getPrimaryFlowTab(preferredProjectId) {
   let tabs = await findFlowTabs();
+  const initialUrl =
+    typeof preferredProjectId === "string" && /^[0-9a-f-]{36}$/i.test(preferredProjectId)
+      ? `https://flow.google.com/project/${preferredProjectId}`
+      : "https://flow.google.com/";
   if (!tabs.length) {
-    const created = await chrome.tabs.create({ url: "https://flow.google.com/project/6a9d458c-dae0-4770-b31f-fe6cb308af8b", active: false });
+    const created = await chrome.tabs.create({ url: initialUrl, active: false });
     if (created?.id) {
-      await new Promise((resolve) => {
-        const onUpd = (id, info) => { if (id === created.id && info.status === "complete") { chrome.tabs.onUpdated.removeListener(onUpd); resolve(); } };
-        chrome.tabs.onUpdated.addListener(onUpd);
-        setTimeout(() => { chrome.tabs.onUpdated.removeListener(onUpd); resolve(); }, 15000);
-      });
+      await waitTabComplete(created.id, 15000);
       await new Promise((r) => setTimeout(r, 2500));
       tabs = await findFlowTabs();
     }
@@ -229,7 +331,78 @@ async function getPrimaryFlowTab() {
   }
   const nonChat = tabs.filter((t) => !(t.url || "").includes("/chat/"));
   const pool = nonChat.length ? nonChat : tabs;
-  return pool.find((t) => t.active) || pool[0];
+  const projectTabs = pool.filter((t) => /\/project\/[0-9a-f-]{36}/i.test(t.url || ""));
+  const chosen =
+    (projectTabs.length ? projectTabs.find((t) => t.active) || projectTabs[0] : null) ||
+    pool.find((t) => t.active) ||
+    pool[0];
+  if (preferredProjectId && /^[0-9a-f-]{36}$/i.test(preferredProjectId) && !/\/project\/[0-9a-f-]{36}/i.test(chosen.url || "")) {
+    await chrome.storage.local.set({ lastProjectId: preferredProjectId }).catch(() => undefined);
+  }
+  return await ensureTabInProject(chosen);
+}
+
+async function cdpInsertPromptAndClickSubmit(tabId, text, inputPoint, clearBeforeInsert = false) {
+  const target = { tabId };
+  await chrome.debugger.attach(target, "1.3");
+  try {
+    if (inputPoint && inputPoint.x > 0 && inputPoint.y > 0) {
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: Math.round(inputPoint.x),
+        y: Math.round(inputPoint.y),
+        button: "left",
+        clickCount: 1,
+      });
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: Math.round(inputPoint.x),
+        y: Math.round(inputPoint.y),
+        button: "left",
+        clickCount: 1,
+      });
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    if (clearBeforeInsert) {
+      await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
+      await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
+      await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    await chrome.debugger.sendCommand(target, "Input.insertText", { text });
+    await new Promise((r) => setTimeout(r, 450));
+
+    // Query exact coordinates of `button[aria-label="Start generation"]:not([disabled])` (never matching random arrow_forward buttons!)
+    const submitTarget = await runInMainWorld(tabId, "click_video_submit_dom", {});
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: Math.round(submitTarget.point.x),
+      y: Math.round(submitTarget.point.y),
+    });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: Math.round(submitTarget.point.x),
+      y: Math.round(submitTarget.point.y),
+      button: "left",
+      clickCount: 1,
+    });
+    await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: Math.round(submitTarget.point.x),
+      y: Math.round(submitTarget.point.y),
+      button: "left",
+      clickCount: 1,
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    return submitTarget;
+  } finally {
+    try {
+      await chrome.debugger.detach(target);
+    } catch {
+      // ignore detach race
+    }
+  }
 }
 
 async function clickPointTrusted(tabId, x, y) {
@@ -355,7 +528,28 @@ async function handleRpc(req) {
       return;
     }
 
-    const tab = await getPrimaryFlowTab();
+    const tab = await getPrimaryFlowTab(req.params?.job?.remote_project_id);
+    if (req.method === "submit_generation" && req.params?.job?.mode === "video") {
+      // Try pure direct-HTTP batchexecute first (zero UI clicks, zero debugger attach, 100% background-safe for i2v & t2v!)
+      let activeTab = tab;
+      let directRes = await runInMainWorld(activeTab.id, "try_direct_http_video", req.params);
+      if (directRes && !directRes.handled && directRes.needsTabReload) {
+        activeTab = await replaceRefusedTabInBackground(activeTab);
+        directRes = await runInMainWorld(activeTab.id, "try_direct_http_video", req.params);
+      }
+      if (directRes && directRes.handled) {
+        sendWs({ type: "rpc_response", id: req.id, ok: true, result: directRes.result });
+        return;
+      }
+      const prep = await runInMainWorld(activeTab.id, "prepare_video_composer", req.params);
+      await cdpInsertPromptAndClickSubmit(activeTab.id, prep.textToInsert, prep.inputPoint, prep.clearBeforeInsert);
+      const result = await runInMainWorld(activeTab.id, "await_video_submit_capture", {
+        job: req.params.job,
+        prep,
+      });
+      sendWs({ type: "rpc_response", id: req.id, ok: true, result });
+      return;
+    }
     if (req.method === "submit_generation") {
       const adapter = req.params?.adapter;
       const job = req.params?.job;
@@ -373,7 +567,20 @@ async function handleRpc(req) {
         return;
       }
     }
-    const result = await runInMainWorld(tab.id, req.method, req.params);
+    let result;
+    try {
+      result = await runInMainWorld(tab.id, req.method, req.params);
+    } catch (err) {
+      if (
+        err?.code === "RECAPTCHA_UNUSUAL_ACTIVITY" ||
+        /PUBLIC_ERROR_UNUSUAL_ACTIVITY/i.test(String(err?.message || ""))
+      ) {
+        const freshTab = await replaceRefusedTabInBackground(tab);
+        result = await runInMainWorld(freshTab.id, req.method, req.params);
+      } else {
+        throw err;
+      }
+    }
     sendWs({ type: "rpc_response", id: req.id, ok: true, result });
   } catch (err) {
     sendWs({

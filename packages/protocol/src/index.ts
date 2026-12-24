@@ -240,7 +240,9 @@ export const BridgeRpcRequestSchema = z.object({
     "poll_generation",
     "reconcile_history",
     "fetch_media_blob",
-    "set_capture_mode", "reload_extension",
+    "set_capture_mode",
+    "reload_extension",
+    "list_project_characters",
   ]),
   params: z.record(z.unknown()).default({}),
 });
@@ -295,4 +297,148 @@ export function estimateCredits(
   else if (model === "veo-3.1-lite") perUnit = 10;
   const upscaleBonus = upscale4k ? 20 : 0;
   return (perUnit + upscaleBonus) * safeCount;
+}
+
+
+export const ReferenceRoleSchema = z.enum([
+  "start_frame",
+  "end_frame",
+  "reference_image",
+  "character_image",
+]);
+export type ReferenceRole = z.infer<typeof ReferenceRoleSchema>;
+
+export const ReferenceBlobSchema = z.object({
+  role: ReferenceRoleSchema,
+  mimeType: z.string(),
+  base64: z.string(),
+  name: z.string(),
+  sourceRef: z.string().optional(),
+});
+export type ReferenceBlob = z.infer<typeof ReferenceBlobSchema>;
+
+export const ConsistencyModeSchema = z.enum(["t2v", "i2v", "r2v", "t2i", "i2i"]);
+export type ConsistencyMode = z.infer<typeof ConsistencyModeSchema>;
+
+export const ConsistencyPlanSchema = z.object({
+  mode: ConsistencyModeSchema,
+  characterMentions: z.array(z.string()).default([]),
+  hasStartFrame: z.boolean().default(false),
+  hasEndFrame: z.boolean().default(false),
+  referenceImageCount: z.number().int().nonnegative().default(0),
+  maxReferenceCap: z.number().int().positive().default(3),
+});
+export type ConsistencyPlan = z.infer<typeof ConsistencyPlanSchema>;
+
+const LOCAL_IMAGE_EXT_RE = /\.(png|jpe?g|webp)$/i;
+
+export function isNamedCharacterRef(
+  ref: string,
+  hasAsset?: (id: string) => boolean
+): boolean {
+  const trimmed = String(ref || "").trim();
+  if (!trimmed) return false;
+  if (hasAsset && hasAsset(trimmed)) return false;
+  if (LOCAL_IMAGE_EXT_RE.test(trimmed)) return false;
+  if (trimmed.includes("/") || trimmed.includes("\\")) return false;
+  return true;
+}
+
+export function extractPromptMentions(prompt: string): string[] {
+  const text = String(prompt || "");
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /(?:^|[\s(\[{",;:])@([A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\u4e00-\u9fff]{0,63})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const startIdx = m.index + (m[0].length - m[1].length - 1);
+    if (startIdx > 0 && text[startIdx - 1] === "@") continue;
+    const name = m[1].trim();
+    const key = name.toLowerCase();
+    if (name && !seen.has(key)) {
+      seen.add(key);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+export function buildConsistencyPlan(
+  input: {
+    mode: GenerateMode;
+    prompt: string;
+    reference_images?: string[];
+    start_frame?: string;
+    end_frame?: string;
+    character_refs?: string[];
+  },
+  hasAsset?: (id: string) => boolean,
+  maxReferenceCap = 3
+): ConsistencyPlan {
+  const hasStartFrame = Boolean(input.start_frame && input.start_frame.trim());
+  const hasEndFrame = Boolean(input.end_frame && input.end_frame.trim());
+
+  const seenChars = new Set<string>();
+  const characterMentions: string[] = [];
+  let charImageCount = 0;
+
+  const pushMention = (raw: string) => {
+    const clean = raw.trim().replace(/^@+/, "");
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seenChars.has(key)) {
+      seenChars.add(key);
+      characterMentions.push(clean);
+    }
+  };
+
+  for (const ref of input.character_refs || []) {
+    if (isNamedCharacterRef(ref, hasAsset)) {
+      pushMention(ref);
+    } else if (String(ref || "").trim()) {
+      charImageCount++;
+    }
+  }
+  for (const m of extractPromptMentions(input.prompt)) {
+    pushMention(m);
+  }
+
+  const refImgCount = (input.reference_images || []).filter((r) => Boolean(String(r || "").trim())).length;
+  const totalIngredientImages = refImgCount + charImageCount;
+
+  if (input.mode === "video" && (hasStartFrame || hasEndFrame) && characterMentions.length > 0) {
+    const err = new Error(
+      "Google Flow video i2v (start_frame/end_frame) cannot be combined with named @Character references; use image i2i with @Character first, then pass the resulting frame as start_frame."
+    ) as Error & { code?: string };
+    err.code = "INVALID_CONSISTENCY_COMBO";
+    throw err;
+  }
+
+  const totalRefs = totalIngredientImages + characterMentions.length;
+  if (totalRefs > maxReferenceCap) {
+    const err = new Error(
+      `Reference count (${totalRefs}) exceeds Flow model cap (${maxReferenceCap}). Reduce reference_images or character_refs.`
+    ) as Error & { code?: string };
+    err.code = "REFERENCE_CAP_EXCEEDED";
+    throw err;
+  }
+
+  let mode: ConsistencyMode;
+  if (input.mode === "video") {
+    if (hasStartFrame || hasEndFrame) mode = "i2v";
+    else if (totalIngredientImages > 0 || characterMentions.length > 0) mode = "r2v";
+    else mode = "t2v";
+  } else {
+    if (totalIngredientImages > 0) mode = "i2i";
+    else mode = "t2i";
+  }
+
+  return {
+    mode,
+    characterMentions,
+    hasStartFrame,
+    hasEndFrame,
+    referenceImageCount: totalIngredientImages,
+    maxReferenceCap,
+  };
 }

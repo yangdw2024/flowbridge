@@ -1,6 +1,6 @@
 (function () {
-  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.27") return;
-  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.27";
+  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.60") return;
+  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.60";
 
   let captureEnabled = false;
   let originalFetch = null;
@@ -477,24 +477,951 @@ function deepReplace(template, vars) {
     return null;
   }
 
-  async function submitVideoViaSilentComposer(job) {
-    // Unthrottled sleep for background tabs (Chrome throttles setTimeout to 60s in occluded tabs)
+
+  function base64ToFile(blob) {
+    const bin = atob(String(blob.base64 || ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], blob.name || "reference.png", {
+      type: blob.mimeType || "image/png",
+      lastModified: Date.now(),
+    });
+  }
+
+  function isElementTrulyVisible(el) {
+    if (!el || el.closest?.('[aria-hidden="true"], [hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 10 || r.height <= 10) return false;
+    if (r.bottom <= 0 || r.right <= 0) return false;
+    if (r.top >= (window.innerHeight || 2000) || r.left >= (window.innerWidth || 3000)) return false;
+    const cs = window.getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity || "1") <= 0.05) return false;
+    return true;
+  }
+
+  function countComposerMediaChips() {
+    return document.querySelectorAll(
+      'img[src^="blob:"], .ProseMirror img, [data-tile-id], button[aria-label*="Remove image" i], button[aria-label*="Remove reference" i], button[aria-label*="Remove ingredient" i], button[aria-label*="Remove frame" i], button[aria-label*="Remove media" i]'
+    ).length;
+  }
+
+  function isIngredientsDrawerOpen() {
+    const searchInp = document.querySelector('input[aria-label="Search assets"]');
+    if (searchInp && isElementTrulyVisible(searchInp)) return true;
+    const ingBtn = document.querySelector('button[aria-label*="ingredients" i]');
+    return Boolean(ingBtn && isElementTrulyVisible(ingBtn) && /close/i.test(ingBtn.textContent || ""));
+  }
+
+  async function closeOpenOverlaysAndDrawer(sleep) {
+    if (isIngredientsDrawerOpen()) {
+      const ingBtn = document.querySelector('button[aria-label*="ingredients" i]');
+      if (ingBtn && isElementTrulyVisible(ingBtn)) {
+        ingBtn.click();
+        await sleep(280);
+      }
+    }
+    const backdrops = Array.from(document.querySelectorAll(".cdk-overlay-backdrop")).filter(isElementTrulyVisible);
+    for (const bd of backdrops) {
+      bd.click();
+      await sleep(180);
+    }
+  }
+
+  async function openIngredientsDrawer(sleep) {
+    const ingBtn = document.querySelector('button[aria-label*="ingredients" i]');
+    if (!ingBtn || !isElementTrulyVisible(ingBtn)) return null;
+    if (!isIngredientsDrawerOpen()) {
+      ingBtn.click();
+      for (let w = 0; w < 8; w++) {
+        await sleep(180);
+        if (isIngredientsDrawerOpen()) break;
+      }
+      await sleep(450);
+    }
+    return ingBtn;
+  }
+
+  async function attachReferenceFilesToComposer(referenceBlobs, consistencyPlan, inputEl, sleep, clickByText) {
+    const blobs = Array.isArray(referenceBlobs) ? referenceBlobs : [];
+    if (!blobs.length) return { attached: 0, method: "none", clickedAddToPrompt: false, chipsDelta: 0 };
+
+    await closeOpenOverlaysAndDrawer(sleep);
+
+    if (consistencyPlan?.mode === "i2v") {
+      await clickByText(/^\s*(?:Frames|Start\s*&\s*End|First\s*Frame|Frames\s*to\s*video)\s*$/i);
+      await sleep(240);
+    } else if (consistencyPlan?.mode === "r2v") {
+      await clickByText(/^\s*(?:Ingredients|Ingredients\s*to\s*video|References)\s*$/i);
+      await sleep(240);
+    }
+
+    const ordered = [
+      ...blobs.filter((b) => b.role === "start_frame"),
+      ...blobs.filter((b) => b.role === "end_frame"),
+      ...blobs.filter((b) => b.role === "character_image"),
+      ...blobs.filter((b) => b.role === "reference_image"),
+      ...blobs.filter((b) => !b.role),
+    ];
+
+    const files = ordered.map(base64ToFile);
+    const beforeChips = countComposerMediaChips();
+
+    const findDomFileInputs = () =>
+      Array.from(document.querySelectorAll('input[type="file"]')).filter((inp) => {
+        const accept = String(inp.getAttribute("accept") || "").toLowerCase();
+        return !accept || accept.includes("image") || accept.includes("*/*") || accept.includes(".png");
+      });
+
+    const findDrawerTileByFilename = (fname) => {
+      const lower = String(fname || "").toLowerCase();
+      return Array.from(document.querySelectorAll("button")).find((b) => {
+        if (!isElementTrulyVisible(b)) return false;
+        const t = (b.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+        return t.startsWith(lower) || t.includes(lower);
+      });
+    };
+
+    const findEnabledAddToPrompt = () =>
+      Array.from(document.querySelectorAll("button")).find(
+        (b) =>
+          isElementTrulyVisible(b) &&
+          !b.disabled &&
+          b.getAttribute("aria-disabled") !== "true" &&
+          /add\s*to\s*prompt/i.test(((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).replace(/\s+/g, " ").trim())
+      );
+
+    const interceptedInputs = [];
+    const origInputClick = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function () {
+      if (String(this.type || "").toLowerCase() === "file") {
+        if (!interceptedInputs.includes(this)) interceptedInputs.push(this);
+        return;
+      }
+      return origInputClick.apply(this, arguments);
+    };
+
+    let attached = 0;
+    let method = "none";
+    let clickedAddToPrompt = false;
+    try {
+      // For /animate (i2v), check if composer already exposes direct start/end frame upload buttons before opening drawer
+      let directFrameInputs = consistencyPlan?.mode === "i2v" ? findDomFileInputs() : [];
+      if (consistencyPlan?.mode === "i2v" && !directFrameInputs.length) {
+        const frameBtn = Array.from(document.querySelectorAll("button")).find((b) => {
+          if (!isElementTrulyVisible(b)) return false;
+          const t = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).replace(/\s+/g, " ").trim();
+          return /start\s*frame|first\s*frame|add\s*frame/i.test(t) && t.length < 60;
+        });
+        if (frameBtn) {
+          frameBtn.click();
+          await sleep(350);
+          directFrameInputs = [...interceptedInputs, ...findDomFileInputs()];
+        }
+      }
+
+      if (directFrameInputs.length > 0) {
+        for (let idx = 0; idx < files.length; idx++) {
+          const inp = directFrameInputs[Math.min(idx, directFrameInputs.length - 1)];
+          const dt = new DataTransfer();
+          dt.items.add(files[idx]);
+          inp.files = dt.files;
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+          attached++;
+          await sleep(500);
+        }
+        method = "direct_frame_input";
+      } else {
+        await openIngredientsDrawer(sleep);
+        for (const f of files) {
+          let tile = findDrawerTileByFilename(f.name);
+          if (tile) {
+            tile.click();
+            await sleep(320);
+            const addBtn = findEnabledAddToPrompt();
+            if (addBtn) {
+              addBtn.click();
+              clickedAddToPrompt = true;
+              attached++;
+              method = "reused_project_tile";
+              await sleep(480);
+              if (attached < files.length) await openIngredientsDrawer(sleep);
+              continue;
+            }
+          }
+
+          interceptedInputs.length = 0;
+          let fileInputs = findDomFileInputs();
+          if (!fileInputs.length) {
+            const uploadTrigger = Array.from(
+              document.querySelectorAll('button, [role="menuitem"], [role="option"], mat-list-item, label')
+            ).filter(isElementTrulyVisible).find((el) => {
+              const t = ((el.getAttribute("aria-label") || "") + " " + (el.textContent || "")).replace(/\s+/g, " ").trim();
+              return /upload\s*media|upload\s*image|from\s*computer|choose\s*file/i.test(t) && t.length < 80;
+            });
+            if (uploadTrigger) {
+              uploadTrigger.click();
+              await sleep(380);
+              fileInputs = [...interceptedInputs, ...findDomFileInputs()];
+            }
+          }
+
+          if (fileInputs.length > 0) {
+            const targetInput = fileInputs[0];
+            const singleDt = new DataTransfer();
+            singleDt.items.add(f);
+            targetInput.files = singleDt.files;
+            targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+            targetInput.dispatchEvent(new Event("change", { bubbles: true }));
+            method = interceptedInputs.length > 0 ? "intercepted_upload_media" : "dom_file_input";
+
+            for (let w = 0; w < 30; w++) {
+              await sleep(380);
+              if (countComposerMediaChips() > beforeChips + attached) {
+                attached++;
+                break;
+              }
+              let addBtn = findEnabledAddToPrompt();
+              if (!addBtn) {
+                const newTile = findDrawerTileByFilename(f.name);
+                if (newTile) {
+                  newTile.click();
+                  await sleep(280);
+                  addBtn = findEnabledAddToPrompt();
+                }
+              }
+              if (addBtn) {
+                addBtn.click();
+                clickedAddToPrompt = true;
+                attached++;
+                await sleep(480);
+                break;
+              }
+            }
+            if (attached < files.length) await openIngredientsDrawer(sleep);
+          } else if (inputEl) {
+            await closeOpenOverlaysAndDrawer(sleep);
+            const dt = new DataTransfer();
+            dt.items.add(f);
+            inputEl.focus();
+            inputEl.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+            await sleep(400);
+            attached++;
+            method = "paste_drop";
+          }
+        }
+      }
+    } finally {
+      HTMLInputElement.prototype.click = origInputClick;
+    }
+
+    await closeOpenOverlaysAndDrawer(sleep);
+    return { attached, method, clickedAddToPrompt, chipsDelta: countComposerMediaChips() - beforeChips };
+  }
+
+  function readMentionPickerOptions() {
+    const nodes = Array.from(
+      document.querySelectorAll('[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="option"]')
+    ).filter(isElementTrulyVisible);
+    return nodes
+      .map((el) => {
+        const lines = (el.innerText || el.textContent || "")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        return { el, title: lines[0] || "", subtitle: lines.slice(1).join(" · ") };
+      })
+      .filter((o) => o.title.length > 0 && o.title.length < 100);
+  }
+
+  async function readCharactersFromIngredientsDrawer(sleep) {
+    await openIngredientsDrawer(sleep);
+    const charNav = Array.from(document.querySelectorAll("mat-list-item, button, [role='tab']")).find(
+      (el) => isElementTrulyVisible(el) && /characters/i.test((el.textContent || "").trim()) && (el.textContent || "").trim().length < 40
+    );
+    if (charNav) {
+      charNav.click();
+      await sleep(420);
+    }
+    const searchInp = document.querySelector('input[aria-label="Search assets"]');
+    const items = Array.from(document.querySelectorAll("button")).filter((b) => {
+      if (!isElementTrulyVisible(b)) return false;
+      const t = (b.textContent || "").replace(/\s+/g, " ").trim();
+      if (!t || t.length > 90) return false;
+      if (/^(?:x[1-4]|360p.*|720p.*|1080p.*|4k.*|upload.*|.*add to prompt|play_arrow|no_sound|close|arrow_forward.*)$/i.test(t)) return false;
+      if (/Settings trigger|Start generation|Remove command|Add ingredients|Switch chat|Collapse card|Open in chat|Try again|Reuse prompt|Download|More options/i.test((b.getAttribute("aria-label") || "") + " " + t)) return false;
+      return true;
+    });
+    return { items, searchInp };
+  }
+
+  async function attachCharacterMentionsToComposer(characterMentions, inputEl, sleep, clearPromptIfPresent) {
+    const mentions = Array.isArray(characterMentions) ? characterMentions : [];
+    if (!mentions.length) return [];
+
+    const committed = [];
+    for (const rawName of mentions) {
+      const targetName = String(rawName || "").trim().replace(/^@+/, "");
+      if (!targetName) continue;
+
+      const { searchInp } = await readCharactersFromIngredientsDrawer(sleep);
+      if (searchInp) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        if (setter) setter.call(searchInp, targetName);
+        else searchInp.value = targetName;
+        searchInp.dispatchEvent(new InputEvent("input", { bubbles: true, data: targetName, inputType: "insertText" }));
+        await sleep(350);
+      }
+      const refreshed = await readCharactersFromIngredientsDrawer(sleep);
+      const exactTiles = refreshed.items.filter((b) => {
+        const raw = (b.innerText || b.textContent || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const title = (raw[0] || "").replace(/Character$/i, "").trim();
+        return title.toLowerCase() === targetName.toLowerCase();
+      });
+
+      if (exactTiles.length === 1) {
+        exactTiles[0].click();
+        await sleep(280);
+        const addBtn = Array.from(document.querySelectorAll("button")).find(
+          (b) => isElementTrulyVisible(b) && !b.disabled && /add\s*to\s*prompt/i.test((b.textContent || "").trim())
+        );
+        if (addBtn) {
+          addBtn.click();
+          await sleep(350);
+        }
+        await closeOpenOverlaysAndDrawer(sleep);
+        committed.push(targetName);
+        continue;
+      }
+
+      await closeOpenOverlaysAndDrawer(sleep);
+      if (exactTiles.length > 1) {
+        throw Object.assign(
+          new Error(`Ambiguous Flow Character match for "@${targetName}" (${exactTiles.length} characters share that exact title).`),
+          { code: "CHARACTER_REF_AMBIGUOUS" }
+        );
+      }
+
+      // Fallback: inline @-picker
+      inputEl.click();
+      inputEl.focus();
+      await sleep(100);
+      inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "@", code: "Digit2", shiftKey: true, bubbles: true, cancelable: true }));
+      inputEl.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: "@", inputType: "insertText" }));
+      document.execCommand("insertText", false, "@" + targetName);
+      inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "@" + targetName, inputType: "insertText" }));
+      let options = [];
+      for (let w = 0; w < 8; w++) {
+        await sleep(200);
+        options = readMentionPickerOptions();
+        if (options.length > 0) break;
+      }
+      const exactMatches = options.filter((o) => o.title.toLowerCase() === targetName.toLowerCase());
+      if (exactMatches.length === 0) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+        await clearPromptIfPresent();
+        throw Object.assign(
+          new Error(`Flow Character "@${targetName}" not found in project Characters catalog. Create the Character in Flow first or pass a local portrait image.`),
+          { code: "CHARACTER_REF_NOT_FOUND" }
+        );
+      }
+      if (exactMatches.length > 1) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+        await clearPromptIfPresent();
+        throw Object.assign(
+          new Error(`Ambiguous Flow @-picker match for "@${targetName}" (${exactMatches.length} assets share that exact title).`),
+          { code: "CHARACTER_REF_AMBIGUOUS" }
+        );
+      }
+      exactMatches[0].el.click();
+      await sleep(320);
+      committed.push(exactMatches[0].title);
+    }
+    return committed;
+  }
+
+  async function listProjectCharacters() {
+    const pid = detectProjectId();
+    if (location.hostname === "flow.google.com") {
+      if (!pid) return { projectId: undefined, characters: [] };
+      try {
+        const cat = await readProjectCatalogViaZzl0ze(pid);
+        if (Array.isArray(cat.characters)) {
+          return {
+            projectId: pid,
+            characters: cat.characters.map((c) => ({
+              name: c.name,
+              entityId: c.entityId,
+              thumbnailMediaId: c.thumbnailMediaId,
+            })),
+          };
+        }
+      } catch {
+        // fall through to DOM drawer reader only on RPC error
+      }
+    }
+    const sleep = async (ms) => {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        await fetch("data:text/plain,").catch(() => undefined);
+      }
+    };
+    const { items } = await readCharactersFromIngredientsDrawer(sleep);
+    const characters = items
+      .map((b) => {
+        const lines = (b.innerText || b.textContent || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        return { name: lines[0] || "", subtitle: lines.slice(1).join(" · ") };
+      })
+      .filter((c) => c.name.length > 0);
+    await closeOpenOverlaysAndDrawer(sleep);
+    return {
+      projectId: detectProjectId() || undefined,
+      characters,
+    };
+  }
+
+  function inferConsistencyPlanFromJob(job, referenceBlobs) {
+    const hasStart = Boolean(job?.start_frame && String(job.start_frame).trim());
+    const hasEnd = Boolean(job?.end_frame && String(job.end_frame).trim());
+    const blobs = Array.isArray(referenceBlobs) ? referenceBlobs : [];
+    const seen = new Set();
+    const characterMentions = [];
+    const text = String(job?.prompt || "");
+    const re = /(?:^|[\s(\[{",;:])@([A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\-\u4e00-\u9fff]{0,63})/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const startIdx = m.index + (m[0].length - m[1].length - 1);
+      if (startIdx > 0 && text[startIdx - 1] === "@") continue;
+      const name = m[1].trim();
+      const k = name.toLowerCase();
+      if (name && !seen.has(k)) {
+        seen.add(k);
+        characterMentions.push(name);
+      }
+    }
+    for (const c of job?.character_refs || []) {
+      const s = String(c || "").trim();
+      if (s && !/\.(png|jpe?g|webp)$/i.test(s) && !s.includes("/") && !s.includes("\\")) {
+        const clean = s.replace(/^@+/, "");
+        const k = clean.toLowerCase();
+        if (clean && !seen.has(k)) {
+          seen.add(k);
+          characterMentions.push(clean);
+        }
+      }
+    }
+    const mode = hasStart || hasEnd ? "i2v" : blobs.length > 0 || characterMentions.length > 0 ? "r2v" : "t2v";
+    return {
+      mode,
+      characterMentions,
+      hasStartFrame: hasStart,
+      hasEndFrame: hasEnd,
+      referenceImageCount: blobs.length,
+    };
+  }
+
+
+  const FLOW_RECAPTCHA_SITE_KEY = "6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV";
+
+  function buildBatchExecuteEndpointUrl(rpcId, projectId) {
+    const u = new URL("https://flow.google.com/_/AiSandboxAngularFrontend/data/batchexecute");
+    u.searchParams.set("rpcids", rpcId);
+    u.searchParams.set("source-path", projectId ? `/project/${projectId}` : "/");
+    if (window.WIZ_global_data?.cfb2h) u.searchParams.set("bl", String(window.WIZ_global_data.cfb2h));
+    if (window.WIZ_global_data?.FdrFJe) u.searchParams.set("f.sid", String(window.WIZ_global_data.FdrFJe));
+    u.searchParams.set("hl", "en");
+    u.searchParams.set("_reqid", String(Math.floor(100000 + Math.random() * 899999)));
+    u.searchParams.set("rt", "c");
+    return u.toString();
+  }
+
+  async function callFlowBatchRpc(rpcId, payloadObj, projectId) {
+    const url = buildBatchExecuteEndpointUrl(rpcId, projectId);
+    let atToken = window.WIZ_global_data?.SNlM0e || "";
+    const makeBody = (at) => {
+      const usp = new URLSearchParams();
+      usp.set("f.req", JSON.stringify([[[rpcId, JSON.stringify(payloadObj), null, "generic"]]]));
+      if (at) usp.set("at", at);
+      return usp.toString();
+    };
+    let resp = await fetch(url, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
+      body: makeBody(atToken),
+    });
+    let text = await resp.text();
+    if (resp.status === 400) {
+      const xsrfMatch = text.match(/\["xsrf","([^"]+)"/);
+      if (xsrfMatch) {
+        resp = await fetch(url, {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body: makeBody(xsrfMatch[1]),
+        });
+        text = await resp.text();
+      }
+    }
+    return { ok: resp.ok, status: resp.status, text, parsed: extractBatchPayload(text, rpcId) };
+  }
+
+  async function readProjectCatalogViaZzl0ze(projectId) {
+    const pid = projectId || detectProjectId();
+    if (!pid) return { projectId: undefined, characters: [], mediaCount: 0 };
+    const res = await callFlowBatchRpc("Zzl0ze", [`projects/${pid}`, null, null, null, [1]], pid);
+    const root = res.parsed;
+    const rawChars = Array.isArray(root?.[5]) ? root[5] : [];
+    const characters = [];
+    for (const row of rawChars) {
+      const entityId = typeof row?.[1] === "string" ? row[1] : "";
+      const info = Array.isArray(row?.[3]) ? row[3] : [];
+      const kind = info[0];
+      const name = typeof info[1] === "string" ? info[1].trim() : "";
+      const archived = Boolean(info[4]);
+      if (kind === 1 && entityId && name && !archived) {
+        characters.push({ entityId, name, thumbnailMediaId: typeof row?.[4] === "string" ? row[4] : undefined });
+      }
+    }
+    const rawMedia = Array.isArray(root?.[2]) ? root[2] : [];
+    return { projectId: pid, characters, mediaCount: rawMedia.length };
+  }
+
+  async function measureBase64ImageDimensions(base64, mimeType) {
+    return await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve({ width: img.naturalWidth || 1024, height: img.naturalHeight || 1024 });
+      img.onerror = () => resolve({ width: 1024, height: 1024 });
+      img.src = `data:${mimeType || "image/png"};base64,${base64}`;
+    });
+  }
+
+  function computeCentredCrop(width, height, aspectSlot) {
+    const target = aspectSlot === 1 ? 9 / 16 : 16 / 9;
+    const source = (width || 1024) / (height || 1024);
+    let box;
+    if (source > target) {
+      const f = target / source;
+      box = [0.0, (1 - f) / 2, 1.0, (1 + f) / 2];
+    } else {
+      const f = source / target;
+      box = [(1 - f) / 2, 0.0, (1 + f) / 2, 1.0];
+    }
+    return box.map((v) => {
+      const r = Math.round(v * 1e6) / 1e6;
+      return r === 0 ? null : r === 1 ? 1 : r;
+    });
+  }
+
+  async function uploadImageViaMaseQ(blob, projectId, siteKey) {
+    const token = await tryGetRecaptchaToken(siteKey || FLOW_RECAPTCHA_SITE_KEY, "UPLOAD_IMAGE");
+    if (!token) {
+      throw Object.assign(new Error("Could not mint UPLOAD_IMAGE reCAPTCHA token"), {
+        code: "RECAPTCHA_MINT_FAILED",
+        needsTabReload: true,
+      });
+    }
+    const ctx = [null, 22, null, null, null, projectId, null, null, null, null, [token, 1]];
+    const reqId1 = crypto.randomUUID().toUpperCase();
+    const reqId2 = crypto.randomUUID().toUpperCase();
+    const rawB64 = String(blob.base64 || "").replace(/^data:[^;]+;base64,/i, "");
+    const frame = [ctx, rawB64, blob.mimeType || "image/png", 1, null, null, null, null, blob.name || "frame.png", null, reqId1, reqId2];
+    const res = await callFlowBatchRpc("maseQ", frame, projectId);
+    if (!res.ok || /PUBLIC_ERROR_UNUSUAL_ACTIVITY/i.test(res.text)) {
+      throw Object.assign(new Error(`maseQ upload HTTP ${res.status}: ${res.text.slice(0, 240)}`), {
+        code: "MASEQ_UPLOAD_FAILED",
+        needsTabReload: /PUBLIC_ERROR_UNUSUAL_ACTIVITY/i.test(res.text),
+      });
+    }
+    const uuids = (res.text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []).filter(
+      (u) => u.toLowerCase() !== projectId.toLowerCase() && u.toUpperCase() !== reqId1 && u.toUpperCase() !== reqId2
+    );
+    if (!uuids.length) {
+      throw Object.assign(new Error(`maseQ upload returned no media_id: ${res.text.slice(0, 260)}`), { code: "MASEQ_NO_MEDIA_ID" });
+    }
+    return uuids[0];
+  }
+
+  function collectStringsDeep(node, out = []) {
+    if (typeof node === "string") {
+      out.push(node);
+    } else if (Array.isArray(node)) {
+      for (const c of node) collectStringsDeep(c, out);
+    } else if (node && typeof node === "object") {
+      for (const v of Object.values(node)) collectStringsDeep(v, out);
+    }
+    return out;
+  }
+
+  function findGenerationRecordDeep(node, expectedProjectId) {
+    if (typeof node === "string") {
+      const t = node.trim();
+      if (t.startsWith("[")) {
+        try {
+          return findGenerationRecordDeep(JSON.parse(t), expectedProjectId);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+    if (!Array.isArray(node)) return null;
+    if (
+      node.length > 5 &&
+      typeof node[0] === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(node[0]) &&
+      (!expectedProjectId || String(node[1] || "").toLowerCase().includes(expectedProjectId.toLowerCase())) &&
+      Array.isArray(node[5])
+    ) {
+      const statusCell = Array.isArray(node[5]?.[8]) ? node[5][8] : null;
+      const status = typeof statusCell?.[0] === "number" ? statusCell[0] : null;
+      const errCell = Array.isArray(statusCell?.[1]) ? statusCell[1] : null;
+      return {
+        workflowId: node[0],
+        projectId: node[1],
+        mediaId: typeof node[2] === "string" ? node[2] : "",
+        status,
+        errorCode: typeof errCell?.[0] === "number" ? errCell[0] : null,
+        errorMessage: typeof errCell?.[1] === "string" ? errCell[1] : null,
+      };
+    }
+    for (const child of node) {
+      const found = findGenerationRecordDeep(child, expectedProjectId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  async function tryDirectHttpVideoSubmit(params) {
+    const { job, adapter, referenceBlobs = [] } = params || {};
+    const projectId = detectProjectId();
+    if (!projectId || location.hostname !== "flow.google.com") {
+      return { handled: false, reason: "not_flow_project" };
+    }
+    const plan = params?.consistencyPlan || inferConsistencyPlanFromJob(job, referenceBlobs);
+    const siteKey = adapter?.recaptchaSiteKey || FLOW_RECAPTCHA_SITE_KEY;
+
+    const canDirectI2V =
+      !plan.hasEndFrame &&
+      plan.characterMentions.length === 0 &&
+      referenceBlobs.length === 1 &&
+      (plan.mode === "i2v" || plan.mode === "r2v");
+
+    const modelNorm = String(job?.model || "auto").toLowerCase();
+    const canDirectT2V =
+      !plan.hasStartFrame &&
+      !plan.hasEndFrame &&
+      plan.characterMentions.length === 0 &&
+      referenceBlobs.length === 0 &&
+      plan.mode === "t2v" &&
+      (modelNorm === "auto" || modelNorm.includes("omni") || modelNorm.includes("flash"));
+
+    if (!canDirectI2V && !canDirectT2V) {
+      return { handled: false, reason: "unmeasured_combo", mode: plan.mode, refs: referenceBlobs.length };
+    }
+
+    try {
+      const aspectSlot = job.aspect_ratio === "9:16" ? 1 : 2;
+      let startMediaId = null;
+      let crop = null;
+      if (canDirectI2V) {
+        const blob = referenceBlobs[0];
+        const rawB64 = String(blob.base64 || "").replace(/^data:[^;]+;base64,/i, "");
+        const dims = await measureBase64ImageDimensions(rawB64, blob.mimeType);
+        startMediaId = await uploadImageViaMaseQ({ ...blob, base64: rawB64 }, projectId, siteKey);
+        crop = computeCentredCrop(dims.width, dims.height, aspectSlot);
+      }
+
+      const count = Math.min(4, Math.max(1, Number(job.count || 1)));
+      const workflowIds = [];
+      let lastRaw = "";
+      for (let k = 0; k < count; k++) {
+        const token = await tryGetRecaptchaToken(siteKey, "VIDEO_GENERATION");
+        if (!token) {
+          if (k === 0) return { handled: false, needsTabReload: true, reason: "recaptcha_empty" };
+          break;
+        }
+        const ctx = [null, 22, null, null, null, projectId, null, null, null, null, [token, 1]];
+        const reqId1 = crypto.randomUUID().toUpperCase();
+        const reqId2 = crypto.randomUUID().toUpperCase();
+        const batchId = crypto.randomUUID().toUpperCase();
+        const ids = [null, null, null, null, reqId1, reqId2];
+        let rpcId;
+        let item;
+        if (canDirectI2V) {
+          rpcId = "eb1hJf";
+          const start = [null, startMediaId, null, null, null, crop];
+          item = [[null, null, [[[job.prompt]]]], "veo_3_1_i2v_lite", aspectSlot, null, start, ids];
+        } else {
+          rpcId = "YhhmEf";
+          item = [[null, null, [[[job.prompt]]]], "macaron_cookie_t2v_4s_360p", aspectSlot, null, ids, null, null, [4]];
+        }
+        const res = await callFlowBatchRpc(rpcId, [[item], ctx, [batchId, 1]], projectId);
+        lastRaw = res.text;
+        if (!res.ok || /PUBLIC_ERROR_UNUSUAL_ACTIVITY/i.test(res.text)) {
+          const unusual = /PUBLIC_ERROR_UNUSUAL_ACTIVITY/i.test(res.text);
+          window.__FB_LAST_DIRECT_ERR__ = { rpcId, status: res.status, unusual, snippet: res.text.slice(0, 320) };
+          if (k === 0) {
+            return { handled: false, needsTabReload: unusual, reason: `${rpcId}_http_${res.status}`, snippet: res.text.slice(0, 240) };
+          }
+          break;
+        }
+        const rec = findGenerationRecordDeep(res.parsed, projectId) || findGenerationRecordDeep(res.text, projectId);
+        if (rec?.workflowId) {
+          workflowIds.push(`jwpduf:${rec.workflowId}`);
+        } else if (k === 0) {
+          window.__FB_LAST_DIRECT_ERR__ = { rpcId, reason: "no_record", snippet: res.text.slice(0, 320) };
+          return { handled: false, reason: `${rpcId}_no_record`, snippet: res.text.slice(0, 240) };
+        }
+      }
+
+      if (!workflowIds.length) {
+        return { handled: false, reason: "zero_workflows" };
+      }
+
+      return {
+        handled: true,
+        result: {
+          remoteJobId: workflowIds.join(","),
+          remoteProjectId: projectId,
+          mediaUrls: [],
+          inlineBase64Media: [],
+          rawTextSnippet: lastRaw.slice(0, 400),
+          consistencyReport: {
+            mode: canDirectI2V ? "i2v_direct_eb1hJf" : "t2v_direct_YhhmEf",
+            startMediaId,
+            attachedFiles: canDirectI2V ? 1 : 0,
+            attachMethod: canDirectI2V ? "maseQ_direct_http" : "direct_http",
+            attachedCharacters: [],
+            wireSawReferencePayload: canDirectI2V,
+          },
+        },
+      };
+    } catch (err) {
+      window.__FB_LAST_DIRECT_ERR__ = { message: String(err?.message || err), code: err?.code };
+      return {
+        handled: false,
+        needsTabReload: Boolean(err?.needsTabReload),
+        reason: String(err?.message || err),
+      };
+    }
+  }
+
+  let activeVideoCapture = null;
+
+  function installVideoSubmitCapture(job) {
+    if (activeVideoCapture?.cleanup) {
+      try {
+        activeVideoCapture.cleanup();
+      } catch {
+        // ignore
+      }
+    }
+    const prevFetch = window.fetch;
+    const prevXhrOpen = XMLHttpRequest.prototype.open;
+    const prevXhrSend = XMLHttpRequest.prototype.send;
+    let resolveCapture;
+    let settleDone = false;
+    let wireSawReferencePayload = false;
+    const seenRpcs = [];
+    const rpcPreviews = [];
+    const capturedTexts = [];
+    const targetCnt = Math.min(4, Math.max(1, Number(job?.count || 1)));
+    const promptProbe = String(job?.prompt || "").slice(0, 28).toLowerCase();
+    const capturePromise = new Promise((r) => {
+      resolveCapture = r;
+    });
+
+    const isDirectVideoSubmit = (u, b) =>
+      /YhhmEf|MZZa6b|eb1hJf|nprQif|ogiZ0b|batchAsyncGenerateVideo/i.test(String(u || "") + " " + String(b || ""));
+
+    const extractIdsFromIfxMud = (txt) => {
+      try {
+        const inner = extractBatchPayload(txt, "iFxMud");
+        const entries = Array.isArray(inner?.[0]) ? inner[0] : [];
+        const matched = [];
+        for (const e of entries) {
+          const jid = typeof e?.[0] === "string" ? e[0] : "";
+          const eStr = JSON.stringify(e || "").toLowerCase();
+          if (/^[0-9a-f]{8}-/i.test(jid) && (!promptProbe || eStr.includes(promptProbe))) {
+            if (!matched.includes(jid)) matched.push(jid);
+          }
+        }
+        return matched;
+      } catch {
+        return [];
+      }
+    };
+
+    const pushCaptured = (status, txt) => {
+      if (settleDone) return;
+      capturedTexts.push(txt);
+      if (capturedTexts.length >= targetCnt) {
+        settleDone = true;
+        resolveCapture({ status, text: capturedTexts.join("\n") });
+      } else if (capturedTexts.length === 1) {
+        setTimeout(() => {
+          if (!settleDone) {
+            settleDone = true;
+            resolveCapture({ status, text: capturedTexts.join("\n") });
+          }
+        }, 1800);
+      }
+    };
+
+    window.fetch = async function (input, init) {
+      const url = typeof input === "string" ? input : input?.url || "";
+      const mth = (init?.method || (typeof input !== "string" && input?.method) || "GET").toUpperCase();
+      if (init?.body && /referenceEntities|referenceImages|fe_id_|IMAGE_USAGE_TYPE_ASSET/i.test(String(init.body))) {
+        wireSawReferencePayload = true;
+      }
+      if (url.includes("batchexecute")) {
+        seenRpcs.push("F:" + (url.match(/rpcids=([^&]+)/)?.[1] || "batch"));
+      } else if (mth === "POST" && !url.includes("play.google.com") && !url.includes("google-analytics")) {
+        seenRpcs.push("FP:" + url.replace(/^https?:\/\//, "").slice(0, 75));
+      }
+      const resp = await prevFetch.apply(this, arguments);
+      // Inspect non-streaming responses asynchronously so window.fetch NEVER blocks Angular or WebChannel!
+      if (!settleDone && !/webchannel|streamCreate/i.test(url)) {
+        try {
+          if (isDirectVideoSubmit(url, init?.body) || url.includes("batchexecute") || (mth === "POST" && /aisandbox-pa|flow\.google\.com\/v1/i.test(url))) {
+            const cloned = resp.clone();
+            cloned
+              .text()
+              .then((txt) => {
+                if (settleDone) return;
+                if (isDirectVideoSubmit(url, init?.body)) {
+                  rpcPreviews.push(`DIRECT:${resp.status}:${txt.replace(/\s+/g, " ").slice(0, 200)}`);
+                  pushCaptured(resp.status, txt);
+                } else if (url.includes("batchexecute")) {
+                  const rpcId = url.match(/rpcids=([^&]+)/)?.[1] || "batch";
+                  rpcPreviews.push(`${rpcId}:${resp.status}:${txt.replace(/\s+/g, " ").slice(0, 180)}`);
+                  const projId = (detectProjectId() || "").toLowerCase();
+                  const uuids = (txt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []).filter(
+                    (u) => u.toLowerCase() !== projId
+                  );
+                  if (uuids.length > 0 && /WuwhI|ogiZ0b|YhhmEf|MZZa6b|eb1hJf|nprQif/i.test(rpcId)) {
+                    pushCaptured(resp.status, txt);
+                  } else if (/PUBLIC_ERROR_|RESOURCE_EXHAUSTED|QUOTA|INSUFFICIENT/i.test(txt)) {
+                    settleDone = true;
+                    resolveCapture({ status: resp.status, text: txt });
+                  } else if (rpcId.includes("iFxMud")) {
+                    const matched = extractIdsFromIfxMud(txt);
+                    if (matched.length > 0) {
+                      settleDone = true;
+                      resolveCapture({ status: resp.status, text: matched.join(" ") });
+                    }
+                  }
+                } else {
+                  rpcPreviews.push(`REST:${resp.status}:${txt.replace(/\s+/g, " ").slice(0, 200)}`);
+                  const projId = (detectProjectId() || "").toLowerCase();
+                  const uuids = (txt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []).filter(
+                    (u) => u.toLowerCase() !== projId
+                  );
+                  if (uuids.length > 0) pushCaptured(resp.status, txt);
+                }
+              })
+              .catch(() => undefined);
+          }
+        } catch {
+          // ignore clone errors
+        }
+      }
+      return resp;
+    };
+
+    XMLHttpRequest.prototype.open = function (mth, url, ...rest) {
+      this.__fbvUrl = String(url || "");
+      this.__fbvMethod = String(mth || "GET").toUpperCase();
+      if (this.__fbvUrl.includes("batchexecute")) {
+        seenRpcs.push("X:" + (this.__fbvUrl.match(/rpcids=([^&]+)/)?.[1] || "batch"));
+      } else if (this.__fbvMethod === "POST" && !this.__fbvUrl.includes("play.google.com") && !this.__fbvUrl.includes("google-analytics")) {
+        seenRpcs.push("XP:" + this.__fbvUrl.replace(/^https?:\/\//, "").slice(0, 75));
+      }
+      return prevXhrOpen.call(this, mth, url, ...rest);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      if (body && /referenceEntities|referenceImages|fe_id_|IMAGE_USAGE_TYPE_ASSET/i.test(String(body))) {
+        wireSawReferencePayload = true;
+      }
+      if (this.__fbvUrl.includes("jserror") && body) {
+        rpcPreviews.push("JSERR:" + String(body).replace(/\s+/g, " ").slice(0, 260));
+      }
+      if (!settleDone && /webchannel|streamCreate/i.test(this.__fbvUrl)) {
+        // Listen to streaming WebChannel chunks (`readyState >= 3`) without interfering with XHR!
+        if (body) {
+          rpcPreviews.push("WC_REQ:" + decodeURIComponent(String(body)).replace(/\s+/g, " ").slice(0, 220));
+        }
+        this.addEventListener("readystatechange", () => {
+          if (settleDone || this.readyState < 3) return;
+          try {
+            const txt = String(this.responseText || "");
+            if (!txt) return;
+            const projId = (detectProjectId() || "").toLowerCase();
+            const uuids = (txt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []).filter(
+              (u) => u.toLowerCase() !== projId
+            );
+            if (uuids.length > 0 && /iFxMud|workflow|video|operation|GENERAT/i.test(txt)) {
+              rpcPreviews.push(`WC_CHUNK:${uuids.slice(0, 4).join(",")}:${txt.replace(/\s+/g, " ").slice(-180)}`);
+            } else if (rpcPreviews.filter((p) => p.startsWith("WC_RAW:")).length < 2) {
+              rpcPreviews.push(`WC_RAW:${txt.replace(/\s+/g, " ").slice(0, 200)}`);
+            }
+          } catch {
+            // ignore
+          }
+        });
+      } else if (!settleDone && (isDirectVideoSubmit(this.__fbvUrl, body) || /aisandbox-pa|batchexecute/i.test(this.__fbvUrl))) {
+        this.addEventListener("loadend", () => {
+          try {
+            const txt = String(this.responseText || "");
+            rpcPreviews.push(`XHR:${this.status}:${txt.replace(/\s+/g, " ").slice(0, 180)}`);
+            const projId = (detectProjectId() || "").toLowerCase();
+            const uuids = (txt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || []).filter(
+              (u) => u.toLowerCase() !== projId
+            );
+            if (isDirectVideoSubmit(this.__fbvUrl, body) || uuids.length > 0) {
+              pushCaptured(this.status, txt);
+            }
+          } catch {
+            // ignore
+          }
+        });
+      }
+      return prevXhrSend.call(this, body);
+    };
+
+    const cleanup = () => {
+      window.fetch = prevFetch;
+      XMLHttpRequest.prototype.open = prevXhrOpen;
+      XMLHttpRequest.prototype.send = prevXhrSend;
+    };
+
+    activeVideoCapture = {
+      capturePromise,
+      seenRpcs,
+      rpcPreviews,
+      getWireSawRef: () => wireSawReferencePayload,
+      cleanup,
+    };
+    return activeVideoCapture;
+  }
+
+  async function prepareVideoComposerForCdp(params) {
+    const job = params.job;
+    const referenceBlobs = params.referenceBlobs || [];
+    const consistencyPlan = params.consistencyPlan || inferConsistencyPlanFromJob(job, referenceBlobs);
+
     const sleep = async (ms) => {
       if (ms > 2000) return new Promise((r) => setTimeout(r, ms));
       const end = performance.now() + ms;
       while (performance.now() < end) {
-        await fetch("data:text/plain,").catch(() => {});
+        await fetch("data:text/plain,").catch(() => undefined);
       }
-    };
-    const isVisible = (el) => {
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 10 && r.height > 10;
     };
     const clickByText = async (regex) => {
       const nodes = Array.from(
         document.querySelectorAll('button, [role="option"], [role="menuitem"], [role="radio"], [role="tab"]')
-      ).filter(isVisible);
+      ).filter(isElementTrulyVisible);
       const match = nodes.find((el) => regex.test((el.textContent || "").replace(/\s+/g, " ").trim()));
       if (match) {
         match.click();
@@ -504,107 +1431,86 @@ function deepReplace(template, vars) {
       return false;
     };
 
-    // Pick the Direct Prompting composer input (avoiding the Agent Chat side-panel input!)
-    const allInputs = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).filter((el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 80 && r.height > 16;
-    });
+    await closeOpenOverlaysAndDrawer(sleep);
+
+    if (/Something went wrong\. Please try again/i.test(document.body?.innerText || "")) {
+      const allMediaBtn = Array.from(document.querySelectorAll('button, a, [role="tab"], mat-list-item')).find(
+        (el) => isElementTrulyVisible(el) && /all media/i.test((el.textContent || "").replace(/\s+/g, " ").trim()) && (el.textContent || "").length < 40
+      );
+      if (allMediaBtn) {
+        allMediaBtn.click();
+        await sleep(450);
+      }
+    }
+
     const getHint = (el) =>
       [el.getAttribute("placeholder"), el.getAttribute("aria-label"), el.getAttribute("data-placeholder"), el.textContent]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
-    // Prefer input that is NOT Agent Chat ("describe your goal")
-    let inputEl =
-      allInputs.find((el) => !/describe your goal|direct prompting/i.test(getHint(el))) ||
-      allInputs[0] ||
-      findPromptInput();
-
-    // If Flow is currently in Agent mode ("Describe your goal" or "Direct prompting" button visible), switch to Direct Prompting!
-    if (inputEl && /describe your goal|direct prompting/i.test(getHint(inputEl))) {
-      // Check for a slash-mode or Direct prompting toggle button anywhere visible
-      const directBtn = Array.from(document.querySelectorAll('button, [role="tab"], [role="menuitem"], a')).find((b) => {
-        if (!isVisible(b)) return false;
-        const t = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).trim();
-        return /direct prompt/i.test(t) && t.length < 50;
-      });
-      if (directBtn) {
-        directBtn.click();
-        await sleep(400);
-      } else {
-        // Type "/" to open slash command menu -> select Video!
-        inputEl.focus();
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(inputEl);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        document.execCommand("delete", false, null);
-        document.execCommand("insertText", false, "/");
-        inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "/", inputType: "insertText" }));
-        await sleep(450);
-        const pickedVideo = await clickByText(/^\s*(?:\/?video|create video|direct prompting)/i);
-        if (!pickedVideo) {
-          const slashOpts = Array.from(document.querySelectorAll('[role="option"], [role="menuitem"], button'))
-            .filter(isVisible)
-            .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
-            .filter((t) => t.length > 0 && t.length < 50)
-            .slice(-15);
-          throw Object.assign(
-            new Error(`In Agent mode; allInputs=${allInputs.length}, slashOpts=[${slashOpts.join(" | ")}]`),
-            { code: "AGENT_MODE_ACTIVE" }
-          );
-        }
-        await sleep(400);
-      }
-      // Re-acquire inputEl after switching to Direct Prompting
-      const freshInputs = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).filter((el) => {
+    const acquireInput = () => {
+      const ins = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')).filter((el) => {
         const r = el.getBoundingClientRect();
         return r.width > 80 && r.height > 16;
       });
-      inputEl = freshInputs.find((el) => !/describe your goal/i.test(getHint(el))) || freshInputs[0] || inputEl;
-    }
-
-    if (!inputEl) {
-      throw Object.assign(new Error("Could not locate Flow prompt input box for video"), {
-        code: "DOM_INPUT_NOT_FOUND",
-      });
-    }
-
-    // 1. Ensure Direct Prompting mode (not Agent Chat) & configure Video + Aspect Ratio + Count silently
-    const ir = inputEl.getBoundingClientRect();
-    const findNearBtn = (re) => {
-      const cands = Array.from(document.querySelectorAll("button")).filter((b) => {
-        if (!isVisible(b)) return false;
-        const r = b.getBoundingClientRect();
-        if (Math.abs(r.top - ir.bottom) > 160 && Math.abs(r.bottom - ir.top) > 160) return false;
-        const t = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).replace(/\s+/g, " ").trim();
-        return re.test(t) && t.length < 120;
-      });
-      return cands[0] || null;
+      return ins.find((el) => !/describe your goal/i.test(getHint(el))) || ins[0] || findPromptInput();
     };
 
-    // Helper: click "Clear prompt" button if visible so editor is 100% empty
+    let inputEl = acquireInput();
+    if (!inputEl) {
+      throw Object.assign(new Error("Could not locate Flow prompt input box for video"), { code: "DOM_INPUT_NOT_FOUND" });
+    }
+
+    const findNearBtn = (re) => {
+      const ir = inputEl.getBoundingClientRect();
+      return (
+        Array.from(document.querySelectorAll("button")).find((b) => {
+          if (!isElementTrulyVisible(b)) return false;
+          const r = b.getBoundingClientRect();
+          if (Math.abs(r.top - ir.bottom) > 160 && Math.abs(r.bottom - ir.top) > 160) return false;
+          const t = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).replace(/\s+/g, " ").trim();
+          return re.test(t) && t.length < 120;
+        }) || null
+      );
+    };
+
+    const hasDirectCommand = () => {
+      const rm = document.querySelector('button[aria-label="Remove command"]');
+      if (rm && isElementTrulyVisible(rm)) return true;
+      const st = document.querySelector('button[aria-label*="Settings trigger" i]');
+      if (st && isElementTrulyVisible(st)) return true;
+      return Boolean(findNearBtn(/Settings trigger|Omni|Veo|Nano Banana|Start frame|First frame/i));
+    };
+
     const clearPromptIfPresent = async () => {
       const clr = document.querySelector('button[aria-label="Clear prompt"]');
-      if (clr && isVisible(clr)) {
+      if (clr && isElementTrulyVisible(clr)) {
         clr.click();
         await sleep(220);
       }
     };
 
-    // Detect Agent mode document-wide (whenever "Agent settings" pill is visible)
-    const hasAgentPill = () =>
-      Array.from(document.querySelectorAll("button")).some((b) => {
-        if (!isVisible(b)) return false;
-        const t = ((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")).replace(/\s+/g, " ").trim();
-        return /Agent settings|Deep thinking/i.test(t);
-      });
+    // Safely reset via official "Remove command" + "Clear prompt" buttons if leftover text/wrong command exists
+    // (NEVER run execCommand("delete") on <p> while a command chip is mounted inside <p>!)
+    const currentCmdChip = (inputEl.parentElement?.innerText || "").toLowerCase();
+    const hasStaleText = (inputEl.textContent || "").replace(/\s+/g, " ").trim().length > 18;
+    const wrongDirectCmd =
+      hasStaleText ||
+      (consistencyPlan?.mode === "i2v" && currentCmdChip.includes("/video")) ||
+      (consistencyPlan?.mode !== "i2v" && currentCmdChip.includes("/animate"));
+    if (wrongDirectCmd) {
+      const rmCmd = document.querySelector('button[aria-label="Remove command"]');
+      if (rmCmd && isElementTrulyVisible(rmCmd)) {
+        rmCmd.click();
+        await sleep(260);
+      }
+      await clearPromptIfPresent();
+      inputEl = acquireInput() || inputEl;
+    }
 
-    if (hasAgentPill()) {
+    if (!hasDirectCommand()) {
       await clearPromptIfPresent();
       inputEl.focus();
-      // Type "/" via real keyboard/beforeinput events (NOT paste!) to trigger ProseMirror slashCommand plugin
       const sel0 = window.getSelection();
       const rng0 = document.createRange();
       rng0.selectNodeContents(inputEl);
@@ -617,368 +1523,289 @@ function deepReplace(template, vars) {
       inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "/", inputType: "insertText" }));
       inputEl.dispatchEvent(new KeyboardEvent("keyup", { key: "/", code: "Slash", keyCode: 191, which: 191, bubbles: true, cancelable: true }));
       await sleep(500);
-      // Click "Video" or "Direct prompting" inside the slash popover (exclude top "Videos" tab!)
-      const slashNodes = Array.from(document.querySelectorAll('[role="option"], [role="menuitem"], [role="listbox"] *, [role="menu"] *')).filter(isVisible);
-      const videoOpt = slashNodes.find((el) => /\bvideo\b|direct prompt/i.test((el.textContent || "").trim()) && (el.textContent || "").trim().length < 60);
+
+      const wantSlashRe =
+        consistencyPlan?.mode === "i2v"
+          ? /\/animate|animate from start/i
+          : /\/video|generate a video directly|^video$|^create video$|direct prompt/i;
+      const slashNodes = Array.from(
+        document.querySelectorAll('[role="listbox"] button, [role="menu"] button, [role="option"], [role="menuitem"], .cdk-overlay-container button')
+      ).filter(isElementTrulyVisible);
+      const videoOpt = slashNodes.find((el) => {
+        const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+        return wantSlashRe.test(t) && !/\u2026Video$|Image$/i.test(t) && t.length < 110;
+      });
       if (videoOpt) {
-        videoOpt.click();
+        const innerBtn = videoOpt.tagName === "BUTTON" ? videoOpt : videoOpt.querySelector("button") || videoOpt;
+        innerBtn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        innerBtn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+        innerBtn.click();
         await sleep(450);
-      } else {
-        // Fallback: type "video" + Enter
-        document.execCommand("insertText", false, "video");
-        inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: "video", inputType: "insertText" }));
-        await sleep(300);
-        inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
-        await sleep(450);
+        if (innerBtn !== videoOpt && !hasDirectCommand()) {
+          videoOpt.click();
+          await sleep(450);
+        }
       }
-      if (hasAgentPill()) {
-        const menuDump = Array.from(document.querySelectorAll('[role="option"], [role="menuitem"], [role="listbox"] button, [role="menu"] button'))
-          .filter(isVisible)
-          .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
-          .filter((t) => t.length > 0 && t.length < 60)
-          .slice(0, 15);
-        throw Object.assign(
-          new Error(`Could not exit Agent mode via slash command (input="${(inputEl.textContent || "").slice(0, 30)}", slashMenu=[${menuDump.join(" | ")}])`),
-          { code: "AGENT_MODE_EXIT_FAILED" }
-        );
+      inputEl = acquireInput() || inputEl;
+      if (!hasDirectCommand()) {
+        throw Object.assign(new Error("Could not enter /video or /animate Direct Prompting mode"), { code: "AGENT_MODE_EXIT_FAILED" });
       }
     }
 
-    const pillBtn = findNearBtn(/Settings trigger|Nano Banana|Omni|Veo|9:16|16:9|Video/i);
-    if (pillBtn) {
-      const cnt = Math.min(4, Math.max(1, Number(job.count || 2)));
+    const pillBtn = document.querySelector('button[aria-label*="Settings trigger" i]') || findNearBtn(/Settings trigger|Omni|Veo|9:16|16:9|Video/i);
+    if (pillBtn && isElementTrulyVisible(pillBtn)) {
+      const cnt = Math.min(4, Math.max(1, Number(job.count || 1)));
       const pillTxt = (pillBtn.textContent || "").replace(/\s+/g, " ").trim();
       const wantArRe = job.aspect_ratio === "9:16" ? /9[:_]16|Portrait/i : /16[:_]9|Landscape/i;
-      const isPopoverOpen = () => Array.from(document.querySelectorAll("button")).some(
-        (b) => isVisible(b) && /^\s*x4\s*$/i.test((b.textContent || "").trim())
-      );
-      const alreadyConfigured = /Omni|Veo/i.test(pillTxt) && wantArRe.test(pillTxt) && new RegExp("\\bx" + cnt + "\\b", "i").test(pillTxt);
+      const isPopoverOpen = () =>
+        Array.from(document.querySelectorAll("button")).some(
+          (b) => isElementTrulyVisible(b) && /^\s*x4\s*$/i.test((b.textContent || "").trim())
+        );
+      const wantModelRe = /veo/i.test(String(job.model || "")) ? /Veo/i : /omni/i.test(String(job.model || "")) ? /Omni/i : /Omni|Veo/i;
+      const alreadyConfigured =
+        wantModelRe.test(pillTxt) && wantArRe.test(pillTxt) && new RegExp("\\bx" + cnt + "\\b", "i").test(pillTxt);
       if (!alreadyConfigured || isPopoverOpen()) {
         if (!isPopoverOpen()) {
           pillBtn.click();
           await sleep(320);
         }
-        await clickByText(/^\s*Video\s*$/i);
-        await clickByText(job.aspect_ratio === "9:16" ? /9:16|Portrait/i : /16:9|Landscape/i);
+        await clickByText(job.aspect_ratio === "9:16" ? /crop_9_16|9:16|Portrait/i : /crop_16_9|16:9|Landscape/i);
         await clickByText(new RegExp("^\\s*x" + cnt + "\\s*$", "i"));
-        if (isPopoverOpen()) {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-          await sleep(120);
-          if (isPopoverOpen()) {
-            pillBtn.click();
-            await sleep(250);
+        const wantVeo = /veo/i.test(String(job.model || ""));
+        const wantOmni = /omni/i.test(String(job.model || ""));
+        if ((wantVeo && !/veo/i.test(pillTxt)) || (wantOmni && !/omni/i.test(pillTxt))) {
+          const targetModelRe = wantVeo ? /^\s*Veo\s*3\.1/i : /^\s*Omni\s*1\.2/i;
+          // Click model option directly if already rendered in overlay, else open "Select model family" dropdown first
+          let pickedModel = await clickByText(targetModelRe);
+          if (!pickedModel) {
+            const famBtn = document.querySelector('button[aria-label="Select model family"]');
+            if (famBtn && isElementTrulyVisible(famBtn)) {
+              famBtn.click();
+              await sleep(320);
+              await clickByText(targetModelRe);
+              await sleep(260);
+            }
           }
         }
+        await closeOpenOverlaysAndDrawer(sleep);
       }
     }
 
-    // 2. Fill prompt silently without stealing OS focus (paste event works in background tabs for Slate/ProseMirror)
-    inputEl.focus();
-    if (inputEl.tagName === "TEXTAREA" || inputEl.tagName === "INPUT") {
-      const proto = inputEl.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      if (setter) setter.call(inputEl, job.prompt);
-      else inputEl.value = job.prompt;
-      inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
-      inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-    } else {
-      // Place caret inside inner <p> WITHOUT wiping the /video command chip
-      const targetNode = inputEl.querySelector("p") || inputEl;
-      inputEl.click();
-      inputEl.focus();
-      await sleep(80);
-      const sel = window.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(targetNode);
-      if ((targetNode.textContent || "").trim().length > 0) {
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        document.execCommand("delete", false, null);
-        await sleep(60);
-      } else {
-        range.collapse(false);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        // Prime empty ProseMirror state so paste enables Start generation reliably
-        document.execCommand("insertText", false, "x");
-        await sleep(50);
-        const rPrime = document.createRange();
-        rPrime.selectNodeContents(targetNode);
-        sel?.removeAllRanges();
-        sel?.addRange(rPrime);
-        document.execCommand("delete", false, null);
-        await sleep(60);
-      }
-      try {
-        const dt = new DataTransfer();
-        dt.setData("text/plain", job.prompt);
-        inputEl.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
-      } catch {}
-      await sleep(250);
-      const getStartBtn = () => document.querySelector('button[aria-label="Start generation"]');
-      let btnCheck = getStartBtn();
-      if (!(inputEl.textContent || "").includes(job.prompt.slice(0, 20))) {
-        inputEl.click();
-        inputEl.focus();
-        await sleep(80);
-        document.execCommand("insertText", false, job.prompt);
-        inputEl.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: job.prompt, inputType: "insertText" }));
-        inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: job.prompt, inputType: "insertText" }));
-        await sleep(250);
-      }
-      // If Start generation is still disabled, nudge ProseMirror with a space + delete or clean re-insert
-      btnCheck = getStartBtn();
-      if (btnCheck && btnCheck.disabled) {
-        inputEl.click();
-        inputEl.focus();
-        await sleep(80);
-        const pNode = inputEl.querySelector("p") || inputEl;
-        const s2 = window.getSelection();
-        const r2 = document.createRange();
-        r2.selectNodeContents(pNode);
-        r2.collapse(false);
-        s2?.removeAllRanges();
-        s2?.addRange(r2);
-        inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", keyCode: 32, which: 32, bubbles: true, cancelable: true }));
-        document.execCommand("insertText", false, " ");
-        inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: " ", inputType: "insertText" }));
-        inputEl.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space", keyCode: 32, which: 32, bubbles: true, cancelable: true }));
-        await sleep(300);
-      }
-      // If STILL disabled, clear via Clear prompt button and re-paste cleanly
-      btnCheck = getStartBtn();
-      if (btnCheck && btnCheck.disabled) {
-        await clearPromptIfPresent();
-        inputEl.click();
-        inputEl.focus();
-        await sleep(120);
-        const dt2 = new DataTransfer();
-        dt2.setData("text/plain", job.prompt);
-        inputEl.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt2 }));
-        await sleep(300);
-      }
-      // Wait up to 1.8s for React/ProseMirror to enable Start generation
-      for (let w = 0; w < 12; w++) {
-        btnCheck = getStartBtn();
-        if (btnCheck && !btnCheck.disabled) break;
-        await sleep(150);
-      }
-    }
-    await sleep(200);
+    inputEl = acquireInput() || inputEl;
 
-    // 3. Temporarily wrap fetch & XHR to capture YhhmEf response UUIDs
-    const prevFetch = window.fetch;
-    const prevXhrOpen = XMLHttpRequest.prototype.open;
-    const prevXhrSend = XMLHttpRequest.prototype.send;
-    let resolveCapture;
-    let captured = false;
-    const capturePromise = new Promise((r) => {
-      resolveCapture = r;
-    });
-    const seenRpcs = [];
-    const capturedTexts = [];
-    const targetCnt = Math.min(4, Math.max(1, Number(job.count || 2)));
-    let settleDone = false;
-    const promptProbe = String(job.prompt || "").slice(0, 28).toLowerCase();
-    const isVideoSubmit = (u, b) =>
-      /YhhmEf|MZZa6b|eb1hJf|nprQif/i.test(String(u || "") + " " + String(b || ""));
-    const extractIdsFromIfxMud = (txt) => {
-      try {
-        const inner = extractBatchPayload(txt, "iFxMud");
-        const entries = Array.isArray(inner?.[0]) ? inner[0] : [];
-        const matched = [];
-        for (const e of entries) {
-          const jid = typeof e?.[0] === "string" ? e[0] : "";
-          const eStr = JSON.stringify(e || "").toLowerCase();
-          if (/^[0-9a-f]{8}-/i.test(jid) && promptProbe && eStr.includes(promptProbe)) {
-            if (!matched.includes(jid)) matched.push(jid);
-          }
-        }
-        return matched;
-      } catch {
-        return [];
-      }
-    };
-    const pushCaptured = (status, txt) => {
-      if (settleDone) return;
-      capturedTexts.push(txt);
-      if (capturedTexts.length >= targetCnt) {
-        settleDone = true;
-        captured = true;
-        resolveCapture({ status, text: capturedTexts.join("\n") });
-      } else if (capturedTexts.length === 1) {
-        // Wait briefly for remaining parallel as29s calls to resolve
-        sleep(1800).then(() => {
-          if (!settleDone) {
-            settleDone = true;
-            captured = true;
-            resolveCapture({ status, text: capturedTexts.join("\n") });
-          }
-        });
-      }
-    };
-
-    window.fetch = async function (input, init) {
-      const url = typeof input === "string" ? input : input?.url || "";
-      const method = (init?.method || (typeof input !== "string" && input?.method) || "GET").toUpperCase();
-      if (url.includes("batchexecute")) {
-        seenRpcs.push("F:" + (url.match(/rpcids=([^&]+)/)?.[1] || "batch"));
-      } else if (method === "POST" && !url.includes("play.google.com")) {
-        seenRpcs.push("P:" + url.replace(/^https?:\/\//, "").slice(0, 65));
-      }
-      const resp = await prevFetch.apply(this, arguments);
-      if (!settleDone && isVideoSubmit(url, init?.body)) {
-        try {
-          const txt = await resp.clone().text();
-          pushCaptured(resp.status, txt);
-        } catch {}
-      } else if (!settleDone && /rpcids=WuwhI/i.test(url)) {
-        try {
-          const txt = await resp.clone().text();
-          const projId = (detectProjectId() || "").toLowerCase();
-          const uuids = (txt.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [])
-            .filter((u) => u.toLowerCase() !== projId);
-          if (uuids.length > 0) {
-            pushCaptured(resp.status, txt);
-          }
-        } catch {}
-      } else if (!settleDone && /rpcids=(?:iFxMud|vrrFtb|bOKtO)/i.test(url)) {
-        try {
-          const txt = await resp.clone().text();
-          if (url.includes("iFxMud")) {
-            const matched = extractIdsFromIfxMud(txt);
-            if (matched.length > 0) {
-              settleDone = true;
-              captured = true;
-              resolveCapture({ status: resp.status, text: matched.join(" ") });
-            }
-          } else if (promptProbe && txt.toLowerCase().includes(promptProbe)) {
-            // Find UUID immediately preceding our prompt string inside vrrFtb/bOKtO
-            const low = txt.toLowerCase();
-            const matched = [];
-            let pos = 0;
-            while ((pos = low.indexOf(promptProbe, pos)) !== -1) {
-              const ctx = txt.slice(Math.max(0, pos - 240), pos);
-              const uuids = ctx.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [];
-              const jid = uuids.find((u) => u.toLowerCase() !== detectProjectId().toLowerCase());
-              if (jid && !matched.includes(jid)) matched.push(jid);
-              pos += promptProbe.length;
-            }
-            if (matched.length > 0) {
-              settleDone = true;
-              captured = true;
-              resolveCapture({ status: resp.status, text: matched.join(" ") });
-            }
-          }
-        } catch {}
-      }
-      return resp;
-    };
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-      this.__fbvUrl = String(url || "");
-      if (this.__fbvUrl.includes("batchexecute")) seenRpcs.push("X:" + (this.__fbvUrl.match(/rpcids=([^&]+)/)?.[1] || "batch"));
-      return prevXhrOpen.call(this, method, url, ...rest);
-    };
-    XMLHttpRequest.prototype.send = function (body) {
-      if (!settleDone && isVideoSubmit(this.__fbvUrl, body)) {
-        this.addEventListener("loadend", () => {
-          pushCaptured(this.status, String(this.responseText || ""));
-        });
-      }
-      return prevXhrSend.call(this, body);
-    };
-
-    let captureRes = null;
-    try {
-      const findVideoSubmitBtn = () => {
-        const allBtns = Array.from(document.querySelectorAll("button")).filter((b) => {
-          if (b.disabled || b.getAttribute("aria-disabled") === "true") return false;
-          const r = b.getBoundingClientRect();
-          return r.width >= 16 && r.height >= 16;
-        });
-        const arrow = allBtns.find((b) => /arrow_forward|start generation/i.test((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")));
-        if (arrow) return arrow;
-        const direct = findSubmitButton(inputEl);
-        if (direct) return direct;
-        return null;
-      };
-      let submitBtn = findVideoSubmitBtn();
-      if (!submitBtn) {
-        // Nudge ProseMirror dirty state by clicking inner <p>, collapsing caret to end, and pasting a space
-        const pNode = inputEl.querySelector("p") || inputEl;
-        pNode.click();
-        inputEl.focus();
-        await sleep(100);
-        const s2 = window.getSelection();
-        const r2 = document.createRange();
-        r2.selectNodeContents(pNode);
-        r2.collapse(false);
-        s2?.removeAllRanges();
-        s2?.addRange(r2);
-        try {
-          const dt2 = new DataTransfer();
-          dt2.setData("text/plain", " ");
-          inputEl.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt2 }));
-        } catch {}
-        document.execCommand("insertText", false, " ");
-        inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, data: " ", inputType: "insertText" }));
-        await sleep(350);
-        submitBtn = findVideoSubmitBtn();
-      }
-      if (!submitBtn) {
-        const dbgBtns = Array.from(document.querySelectorAll("button"))
-          .filter((b) => b.getBoundingClientRect().width > 10)
-          .map((b) => `${(b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 28)}[dis=${b.disabled}/${b.getAttribute("aria-disabled")}]`)
-          .slice(-12)
-          .join(" | ");
-        throw Object.assign(
-          new Error(`Could not locate Flow submit button for video (input="${(inputEl.textContent || inputEl.value || "").slice(0, 40)}", btns=${dbgBtns})`),
-          { code: "DOM_SUBMIT_NOT_FOUND" }
-        );
-      }
-      const clickedLabel = ((submitBtn.getAttribute("aria-label") || "") + " " + (submitBtn.textContent || "")).trim().slice(0, 40);
-      submitBtn.click();
-      captureRes = await Promise.race([capturePromise, sleep(30000).then(() => null)]);
-      if (!captureRes || !captureRes.text) {
-        throw Object.assign(
-          new Error(`Video composer submit timed out waiting for YhhmEf (clicked="${clickedLabel}", pill="${(pillBtn?.textContent || "").trim().slice(0, 40)}", seenRpcs=[${seenRpcs.join(",")}])`),
-          { code: "VIDEO_SUBMIT_TIMEOUT" }
-        );
-      }
-    } finally {
-      window.fetch = prevFetch;
-      XMLHttpRequest.prototype.open = prevXhrOpen;
-      XMLHttpRequest.prototype.send = prevXhrSend;
-    }
-
-    if (!captureRes || !captureRes.text) {
-      throw Object.assign(new Error("Video composer submit timed out waiting for YhhmEf"), {
-        code: "VIDEO_SUBMIT_TIMEOUT",
-      });
-    }
-
-    const projectId = detectProjectId();
-    const allUuids = Array.from(
-      new Set(captureRes.text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [])
+    const fileAttachReport = await attachReferenceFilesToComposer(referenceBlobs, consistencyPlan, inputEl, sleep, clickByText);
+    const committedCharacters = await attachCharacterMentionsToComposer(
+      consistencyPlan?.characterMentions || [],
+      inputEl,
+      sleep,
+      clearPromptIfPresent
     );
-    const jobIds = allUuids.filter((u) => u.toLowerCase() !== projectId.toLowerCase());
-    if (!jobIds.length) {
-      throw Object.assign(new Error(`Flow video submit failed: ${captureRes.text.slice(0, 300)}`), {
-        code: "VIDEO_SUBMIT_FAILED",
-      });
+
+    let effectivePrompt = String(job.prompt || "");
+    for (const cName of committedCharacters) {
+      const escaped = cName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      effectivePrompt = effectivePrompt.replace(new RegExp("(^|[\\s(\\[{\",;:])@" + escaped + "\\b", "gi"), "$1" + cName);
     }
+
+    await closeOpenOverlaysAndDrawer(sleep);
+    inputEl = acquireInput() || inputEl;
+    inputEl.scrollIntoView({ block: "center" });
+    await sleep(100);
+
+    const pNode = inputEl.querySelector("p") || inputEl;
+    inputEl.focus();
+    const sel = window.getSelection();
+    const rng = document.createRange();
+    rng.selectNodeContents(pNode);
+    rng.collapse(false);
+    sel?.removeAllRanges();
+    sel?.addRange(rng);
+
+    const rect = pNode.getBoundingClientRect();
+    const inputPoint = {
+      x: Math.max(10, rect.left + Math.min(rect.width - 10, Math.max(24, rect.width * 0.7))),
+      y: Math.max(10, rect.top + rect.height / 2),
+    };
+
+    installVideoSubmitCapture(job);
 
     return {
-      remoteJobId: jobIds.slice(0, 4).join(","),
-      remoteProjectId: projectId || undefined,
-      mediaUrls: [],
-      inlineBase64Media: [],
-      rawTextSnippet: captureRes.text.slice(0, 400),
+      consistencyMode: consistencyPlan?.mode || "t2v",
+      fileAttachReport,
+      committedCharacters,
+      inputPoint,
+      clearBeforeInsert: !(fileAttachReport.attached > 0 || committedCharacters.length > 0),
+      textToInsert: (fileAttachReport.attached > 0 || committedCharacters.length > 0) ? (" " + effectivePrompt) : effectivePrompt,
+      pillText: (pillBtn?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 50),
     };
+  }
+
+  // Direct non-CDP fallback if ever called directly without background.js CDP wrapper
+  async function submitVideoViaSilentComposer(job, referenceBlobs = [], consistencyPlan = null) {
+    const prep = await prepareVideoComposerForCdp({ job, referenceBlobs, consistencyPlan });
+    document.execCommand("insertText", false, prep.textToInsert);
+    await new Promise((r) => setTimeout(r, 450));
+    await window.__FLOWBRIDGE_DRIVER__.handle("click_video_submit_dom", {});
+    return await window.__FLOWBRIDGE_DRIVER__.handle("await_video_submit_capture", { job, prep });
   }
 
   window.__FLOWBRIDGE_DRIVER__ = {
     async handle(method, params) {
+      if (method === "ensure_direct_video_mode") {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        await closeOpenOverlaysAndDrawer(sleep);
+        const plan = params?.consistencyPlan || inferConsistencyPlanFromJob(params?.job, params?.referenceBlobs || []);
+        const rm = document.querySelector('button[aria-label="Remove command"]');
+        const st = document.querySelector('button[aria-label*="Settings trigger" i]');
+        const hasDirect = Boolean((rm && isElementTrulyVisible(rm)) || (st && isElementTrulyVisible(st)));
+        const inputEl = findPromptInput();
+        if (!inputEl) return { needsCdpSlash: false };
+        const hasStale = (inputEl.textContent || "").replace(/\s+/g, " ").trim().length > 12;
+        const parentTxt = (inputEl.parentElement?.parentElement?.innerText || "").toLowerCase();
+        const isAnimateNow = /start frame|end frame|animate/i.test(parentTxt) && !(st && /omni/i.test(st.textContent || ""));
+        const needReset = (hasDirect && hasStale && (params?.referenceBlobs?.length > 0 || plan.characterMentions?.length > 0)) ||
+          (hasDirect && plan.mode === "i2v" && !isAnimateNow) ||
+          (hasDirect && plan.mode !== "i2v" && isAnimateNow);
+        if (needReset && rm && isElementTrulyVisible(rm)) {
+          rm.click();
+          await sleep(300);
+        }
+        const nowRm = document.querySelector('button[aria-label="Remove command"]');
+        const nowSt = document.querySelector('button[aria-label*="Settings trigger" i]');
+        if ((nowRm && isElementTrulyVisible(nowRm)) || (nowSt && isElementTrulyVisible(nowSt))) {
+          return { needsCdpSlash: false };
+        }
+        const freshInput = findPromptInput() || inputEl;
+        const r = freshInput.getBoundingClientRect();
+        return {
+          needsCdpSlash: true,
+          inputPoint: { x: r.left + Math.min(80, r.width / 2), y: r.top + r.height / 2 },
+        };
+      }
+
+      if (method === "pick_open_slash_command") {
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        const plan = params?.consistencyPlan || inferConsistencyPlanFromJob(params?.job, params?.referenceBlobs || []);
+        const wantSlashRe = plan.mode === "i2v"
+          ? /\/animate|animate from start/i
+          : /\/video|generate a video directly|^video$|^create video$|direct prompt/i;
+        const slashNodes = Array.from(
+          document.querySelectorAll('[role="listbox"] button, [role="menu"] button, [role="option"], [role="menuitem"], .cdk-overlay-container button')
+        ).filter(isElementTrulyVisible);
+        const opt = slashNodes.find((el) => {
+          const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+          return wantSlashRe.test(t) && !/\u2026Video$|Image$/i.test(t) && t.length < 110;
+        });
+        if (opt) {
+          const btn = opt.tagName === "BUTTON" ? opt : (opt.querySelector("button") || opt);
+          btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+          btn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+          btn.click();
+          await sleep(450);
+        }
+        return { picked: Boolean(opt) };
+      }
+
+      if (method === "list_project_characters") {
+        const directCatalog = await readProjectCatalogViaZzl0ze();
+        if (directCatalog.projectId) return directCatalog;
+        return await listProjectCharacters();
+      }
+
+      if (method === "try_direct_http_video") {
+        return await tryDirectHttpVideoSubmit(params);
+      }
+
+      if (method === "prepare_video_composer") {
+        return await prepareVideoComposerForCdp(params);
+      }
+
+      if (method === "click_video_submit_dom") {
+        let btn = null;
+        for (let w = 0; w < 16; w++) {
+          btn =
+            document.querySelector('button[aria-label="Start generation"]:not([disabled])') ||
+            Array.from(document.querySelectorAll("button")).find((b) => {
+              if (b.disabled || b.getAttribute("aria-disabled") === "true") return false;
+              const r = b.getBoundingClientRect();
+              if (r.width < 16 || r.height < 16) return false;
+              return /start generation/i.test(b.getAttribute("aria-label") || "");
+            });
+          if (btn) break;
+          await fetch("data:text/plain,").catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!btn) {
+          const rawBtn = document.querySelector('button[aria-label*="Start generation" i]');
+          throw Object.assign(
+            new Error(`Start generation button still disabled (${rawBtn ? "disabled=" + rawBtn.disabled : "not_found"})`),
+            { code: "DOM_SUBMIT_NOT_FOUND" }
+          );
+        }
+        btn.scrollIntoView({ block: "center" });
+        const r = btn.getBoundingClientRect();
+        const label = ((btn.getAttribute("aria-label") || "") + " " + (btn.textContent || "")).replace(/\s+/g, " ").trim().slice(0, 40);
+        return {
+          clicked: false,
+          label,
+          point: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+          composerText: (findPromptInput()?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 120),
+        };
+      }
+
+      if (method === "await_video_submit_capture") {
+        const cap = activeVideoCapture;
+        if (!cap) {
+          throw Object.assign(new Error("No active video capture installed"), { code: "NO_ACTIVE_CAPTURE" });
+        }
+        let captureRes = null;
+        try {
+          const unthrottledTimeout = (async () => {
+            const deadline = performance.now() + 24000;
+            while (performance.now() < deadline) {
+              await fetch("data:text/plain,").catch(() => undefined);
+              await new Promise((r) => setTimeout(r, 150));
+            }
+            return null;
+          })();
+          captureRes = await Promise.race([cap.capturePromise, unthrottledTimeout]);
+        } finally {
+          cap.cleanup();
+          activeVideoCapture = null;
+        }
+        if (!captureRes || !captureRes.text) {
+          throw Object.assign(
+            new Error(`Video composer submit timed out (attach=${JSON.stringify(params?.prep?.fileAttachReport)}, pill="${params?.prep?.pillText || ""}", seenRpcs=[${cap.seenRpcs.join(",")}], previews=[${cap.rpcPreviews.join(" || ")}])`),
+            { code: "VIDEO_SUBMIT_TIMEOUT" }
+          );
+        }
+        const projectId = detectProjectId();
+        const allUuids = Array.from(
+          new Set(captureRes.text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [])
+        );
+        const jobIds = allUuids.filter((u) => u.toLowerCase() !== projectId.toLowerCase());
+        if (!jobIds.length) {
+          throw Object.assign(
+            new Error(`Flow video submit rejected: ${captureRes.text.slice(0, 320)}`),
+            { code: "VIDEO_SUBMIT_FAILED" }
+          );
+        }
+        return {
+          remoteJobId: jobIds.slice(0, 4).join(","),
+          remoteProjectId: projectId || undefined,
+          mediaUrls: [],
+          inlineBase64Media: [],
+          rawTextSnippet: captureRes.text.slice(0, 400),
+          consistencyReport: {
+            mode: params?.prep?.consistencyMode || "t2v",
+            attachedFiles: params?.prep?.fileAttachReport?.attached || 0,
+            attachMethod: params?.prep?.fileAttachReport?.method || "none",
+            attachedCharacters: params?.prep?.committedCharacters || [],
+            wireSawReferencePayload: cap.getWireSawRef(),
+          },
+        };
+      }
+
       if (method === "get_tab_info") {
         return {
           url: location.href,
@@ -1099,7 +1926,7 @@ function deepReplace(template, vars) {
       }
 
       if (method === "submit_generation") {
-        if (params?.job?.mode === "video") return await submitVideoViaSilentComposer(params.job);
+        if (params?.job?.mode === "video") return await submitVideoViaSilentComposer(params.job, params.referenceBlobs || [], params.consistencyPlan || null);
         const { job, adapter, referenceBlobs } = params;
         const ep = job.mode === "video" ? adapter.endpoints.video : adapter.endpoints.image;
         if (adapter.driverMode === "dom" || !ep) {
@@ -1107,6 +1934,114 @@ function deepReplace(template, vars) {
         }
 
         const projectId = detectProjectId();
+        const imgPlan = params?.consistencyPlan || inferConsistencyPlanFromJob(job, referenceBlobs || []);
+        if (
+          job.mode === "image" &&
+          projectId &&
+          location.hostname === "flow.google.com" &&
+          ((referenceBlobs && referenceBlobs.length > 0) || (imgPlan.characterMentions && imgPlan.characterMentions.length > 0))
+        ) {
+          const siteKey = adapter?.recaptchaSiteKey || FLOW_RECAPTCHA_SITE_KEY;
+          const refs = [];
+          for (const rb of referenceBlobs || []) {
+            const mid = await uploadImageViaMaseQ(rb, projectId, siteKey);
+            refs.push([mid, rb.name || "reference.png"]);
+          }
+          const chars = [];
+          if (!refs.length && imgPlan.characterMentions?.length) {
+            const cat = await readProjectCatalogViaZzl0ze(projectId);
+            for (const cName of imgPlan.characterMentions) {
+              const matches = cat.characters.filter((c) => c.name.toLowerCase() === cName.toLowerCase());
+              if (matches.length !== 1) {
+                throw Object.assign(
+                  new Error(`Character "@${cName}" ${matches.length === 0 ? "not found" : "ambiguous"} in project Zzl0ze catalog (found: [${cat.characters.map((x) => x.name).join(", ")}])`),
+                  { code: matches.length === 0 ? "CHARACTER_REF_NOT_FOUND" : "CHARACTER_REF_AMBIGUOUS" }
+                );
+              }
+              chars.push([matches[0].entityId, matches[0].name]);
+            }
+          }
+          const token = await tryGetRecaptchaToken(siteKey, "IMAGE_GENERATION");
+          if (token) {
+            const ctx = [null, 22, null, null, null, projectId, null, null, null, null, [token, 1]];
+            const mediaSlot = refs.length ? refs.map(([mid]) => [mid, null, null, null, 1]) : null;
+            const entitySlot = chars.length ? chars.map(([eid]) => [eid]) : null;
+            let doc;
+            if (refs.length) {
+              const runs = [];
+              for (const [mid, nm] of refs) runs.push([null, [[mid, nm]]], ["  "]);
+              runs[runs.length - 1] = [`  ${job.prompt}`];
+              doc = [runs];
+            } else if (chars.length) {
+              const chips = chars.map(([eid, nm]) => [null, null, [eid, nm]]);
+              doc = [[[null, ...chips], [` ${job.prompt}`]]];
+            } else {
+              doc = [[[job.prompt]]];
+            }
+            const aspectCode = job.aspect_ratio === "9:16" ? 2 : job.aspect_ratio === "1:1" ? 1 : 3;
+            const cnt = Math.min(4, Math.max(1, Number(job.count || 1)));
+            const entries = Array.from({ length: cnt }, () => [
+              null,
+              null,
+              mediaSlot,
+              Math.floor(Math.random() * 2147483647),
+              aspectCode,
+              "BELUGA",
+              null,
+              [...ctx],
+              doc,
+              null,
+              entitySlot,
+              null,
+            ]);
+            const batchId = crypto.randomUUID().toUpperCase();
+            const oRes = await callFlowBatchRpc("ogiZ0b", [null, entries, 1, ctx, [batchId]], projectId);
+            const extractOgizUrls = (root) => {
+              const found = [];
+              const walk = (n) => {
+                if (!Array.isArray(n)) return;
+                if (
+                  n.length >= 7 &&
+                  typeof n[0] === "string" &&
+                  /^[0-9a-f]{8}-/i.test(n[0]) &&
+                  typeof n[2] === "string" &&
+                  /^[0-9a-f]{8}-/i.test(n[2]) &&
+                  Array.isArray(n[6]) &&
+                  Array.isArray(n[6][0]) &&
+                  typeof n[6][0][13] === "string" &&
+                  n[6][0][13].startsWith("https://")
+                ) {
+                  found.push(n[6][0][13]);
+                }
+                for (const c of n) walk(c);
+              };
+              walk(root);
+              if (!found.length) {
+                for (const s of collectStringsDeep(root)) {
+                  if (/^https:\/\/([a-z0-9._-]*flow-content\.google|lh3\.googleusercontent\.com)\//i.test(s)) {
+                    found.push(s);
+                  }
+                }
+              }
+              return Array.from(new Set(found));
+            };
+            if (/PUBLIC_ERROR_UNUSUAL_ACTIVITY/i.test(oRes.text)) {
+              throw Object.assign(new Error("Flow reCAPTCHA re-arm required (PUBLIC_ERROR_UNUSUAL_ACTIVITY)"), {
+                code: "RECAPTCHA_UNUSUAL_ACTIVITY",
+              });
+            }
+            const urls = extractOgizUrls(oRes.parsed);
+            if (oRes.ok && urls.length > 0) {
+              return {
+                remoteJobId: `ogiz0b_${batchId}`,
+                remoteProjectId: projectId,
+                mediaUrls: urls,
+                inlineBase64Media: [],
+                rawTextSnippet: oRes.text.slice(0, 400),
+              };
+            }
+          }
+        }
         const recaptchaAction = ep.recaptchaAction || (job.mode === "video" ? "VIDEO_GENERATION" : adapter.recaptchaAction || "IMAGE_GENERATION");
         const recaptchaToken = await tryGetRecaptchaToken(adapter.recaptchaSiteKey, recaptchaAction);
         const vars = {
@@ -1202,6 +2137,59 @@ function deepReplace(template, vars) {
 
       if (method === "poll_generation") {
         const { job, adapter } = params;
+        const rawRemote = String(job?.remote_job_id || "");
+        if (job?.mode === "video" && rawRemote.startsWith("jwpduf:")) {
+          const projectId = job.remote_project_id || detectProjectId();
+          const wfIds = rawRemote
+            .split(",")
+            .map((s) => s.trim().replace(/^jwpduf:/, ""))
+            .filter(Boolean);
+          const mediaUrls = [];
+          let doneCount = 0;
+          let failMsg = "";
+          for (const wfId of wfIds) {
+            const pRes = await callFlowBatchRpc("jwpduf", [null, null, [[wfId]]], projectId);
+            const rec = findGenerationRecordDeep(pRes.parsed, projectId);
+            if (!rec) continue;
+            if (rec.status === 3 && rec.mediaId) {
+              doneCount++;
+              // Fetch lossless original MP4 URL via `as29s` (`[wfId]`), unescaped from parsed payload
+              const aRes = await callFlowBatchRpc("as29s", [wfId], projectId);
+              const candidateStrings = collectStringsDeep(aRes.parsed);
+              const exactVideoUrl = candidateStrings.find((s) => {
+                if (typeof s !== "string" || !s.startsWith("https://")) return false;
+                try {
+                  return new URL(s).pathname === `/video/${wfId}`;
+                } catch {
+                  return false;
+                }
+              });
+              if (exactVideoUrl) {
+                mediaUrls.push(exactVideoUrl);
+              } else {
+                const bRes = await callFlowBatchRpc("bOKtO", [null, [rec.mediaId], [1]], projectId);
+                const bUrls = extractMediaUrlsFromText(bRes.text).map((u) =>
+                  u.includes("lh3.googleusercontent.com/asb/") && !/=(?:[sw]\d+|d|dv|mm,[\d,]+)$/i.test(u)
+                    ? u + "=mm,22,18,15"
+                    : u
+                );
+                mediaUrls.push(...bUrls);
+              }
+            } else if (rec.status !== null && rec.status !== 2 && rec.status !== 6 && (rec.errorCode !== null || rec.status !== 4)) {
+              failMsg = rec.errorMessage || `Flow status=${rec.status} code=${rec.errorCode}`;
+            }
+          }
+          if (doneCount >= wfIds.length && mediaUrls.length > 0) {
+            return { state: "done", progress: 100, mediaUrls: Array.from(new Set(mediaUrls)) };
+          }
+          if (failMsg && doneCount === 0) {
+            return { state: "failed", errorMessage: failMsg };
+          }
+          return {
+            state: "running",
+            progress: Math.min(92, 30 + Math.round((doneCount / Math.max(1, wfIds.length)) * 60)),
+          };
+        }
         let ep = adapter.endpoints.poll;
         const vars = {
           remote_job_id: job.remote_job_id || "",

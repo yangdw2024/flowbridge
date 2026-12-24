@@ -20,7 +20,9 @@
     "https://*.googleusercontent.com/*",
     "https://*.googlevideo.com/*",
     "https://*.fife.usercontent.google.com/*",
-    "https://*.gvt1.com/*"
+    "https://*.gvt1.com/*",
+    "https://flow-content.google/*",
+    "https://*.flow-content.google/*"
   ],
   "background": {
     "service_worker": "background.js",

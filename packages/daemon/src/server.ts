@@ -469,6 +469,16 @@ export async function startDaemonServer(config: DaemonConfig): Promise<DaemonHan
         }
       }
 
+      if (req.method === "GET" && pathname === "/api/characters") {
+        if (!bridge.isConnected()) {
+          reply(req, res, 503, { error: "Chrome extension not connected" });
+          return;
+        }
+        const data = await bridge.call("list_project_characters", {}, 15_000);
+        reply(req, res, 200, { ok: true, ...(data as Record<string, unknown>) });
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/api/assets") {
         const query = urlObj.searchParams.get("q") || undefined;
         const mode = (urlObj.searchParams.get("mode") || undefined) as "image" | "video" | undefined;

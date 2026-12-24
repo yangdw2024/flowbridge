@@ -3,7 +3,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  buildConsistencyPlan,
   estimateCredits,
+  isNamedCharacterRef,
+  type ConsistencyPlan,
+  type ReferenceBlob,
+  type ReferenceRole,
   type AssetRecord,
   type BatchRecord,
   type FlowAdapterConfig,
@@ -111,15 +116,27 @@ export class JobQueue {
       throw err;
     }
 
+    const hasAsset = (id: string) => Boolean(this.store.getAsset(id));
     const refsToCheck = [
       ...(input.reference_images || []),
-      ...(input.character_refs || []),
+      ...(input.character_refs || []).filter((ref) => !isNamedCharacterRef(ref, hasAsset)),
       ...(input.start_frame ? [input.start_frame] : []),
       ...(input.end_frame ? [input.end_frame] : []),
     ];
     for (const ref of refsToCheck) {
       this.assertSafeReferenceInput(ref);
     }
+    buildConsistencyPlan(
+      {
+        mode: input.mode,
+        prompt: input.prompt,
+        reference_images: input.reference_images,
+        start_frame: input.start_frame,
+        end_frame: input.end_frame,
+        character_refs: input.character_refs ?? [],
+      },
+      hasAsset
+    );
 
     const now = new Date().toISOString();
     const job: JobRecord = {
@@ -440,14 +457,44 @@ export class JobQueue {
     }
   }
 
-  private resolveReferenceImages(
-    refs: string[]
-  ): Array<{ mimeType: string; base64: string; name: string }> {
-    const out: Array<{ mimeType: string; base64: string; name: string }> = [];
-    for (const ref of refs) {
+  private resolveRoleTaggedReferences(job: JobRecord): {
+    referenceBlobs: ReferenceBlob[];
+    consistencyPlan: ConsistencyPlan;
+  } {
+    const hasAsset = (id: string) => Boolean(this.store.getAsset(id));
+    const consistencyPlan = buildConsistencyPlan(
+      {
+        mode: job.mode,
+        prompt: job.prompt,
+        reference_images: job.reference_images,
+        start_frame: job.start_frame,
+        end_frame: job.end_frame,
+        character_refs: job.character_refs ?? [],
+      },
+      hasAsset
+    );
+
+    const taggedRefs: Array<{ ref: string; role: ReferenceRole }> = [];
+    if (job.start_frame) taggedRefs.push({ ref: job.start_frame, role: "start_frame" });
+    if (job.end_frame) taggedRefs.push({ ref: job.end_frame, role: "end_frame" });
+    for (const ref of job.character_refs || []) {
+      if (!isNamedCharacterRef(ref, hasAsset)) {
+        taggedRefs.push({ ref, role: "character_image" });
+      }
+    }
+    for (const ref of job.reference_images || []) {
+      taggedRefs.push({ ref, role: "reference_image" });
+    }
+
+    const out: ReferenceBlob[] = [];
+    const seenKeys = new Set<string>();
+    for (const { ref, role } of taggedRefs) {
       this.assertSafeReferenceInput(ref);
       const asset = this.store.getAsset(ref);
       const filePath = asset ? asset.file_path : path.resolve(ref);
+      const dedupeKey = `${role}:${filePath.toLowerCase()}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
       if (!fs.existsSync(filePath)) {
         throw new Error(`Reference image not found: ${ref}`);
       }
@@ -460,12 +507,14 @@ export class JobQueue {
             ? "image/webp"
             : "image/png";
       out.push({
+        role,
         mimeType,
         base64: buf.toString("base64"),
         name: path.basename(filePath),
+        sourceRef: ref,
       });
     }
-    return out;
+    return { referenceBlobs: out, consistencyPlan };
   }
 
   private async runSubmission(job: JobRecord): Promise<void> {
@@ -483,13 +532,7 @@ export class JobQueue {
       return;
     }
 
-    const allRefs = [
-      ...(job.start_frame ? [job.start_frame] : []),
-      ...(job.end_frame ? [job.end_frame] : []),
-      ...(job.character_refs || []),
-      ...(job.reference_images || []),
-    ];
-    const referenceBlobs = this.resolveReferenceImages(Array.from(new Set(allRefs)));
+    const { referenceBlobs, consistencyPlan } = this.resolveRoleTaggedReferences(job);
 
     const submitting = this.store.updateJob(job.id, {
       status: "submitting",
@@ -512,6 +555,7 @@ export class JobQueue {
           job: submitting,
           adapter,
           referenceBlobs,
+          consistencyPlan,
         },
         210_000
       );
@@ -595,10 +639,11 @@ export class JobQueue {
         let finalUrls = [...pollRes.mediaUrls];
         if (current.mode === "image" && adapter.driverMode === "api" && current.count > finalUrls.length) {
           const extraNeeded = current.count - finalUrls.length;
+          const fanoutRefs = this.resolveRoleTaggedReferences(current);
           const extraResults = await Promise.all(
             Array.from({ length: extraNeeded }, async () => {
               try {
-                const sub = await this.bridge.call<{ remoteJobId?: string; remoteProjectId?: string; mediaUrls?: string[] }>("submit_generation", { job: { ...current, seed: Math.floor(Math.random() * 2147483647) }, adapter, referenceBlobs: [] }, 60_000);
+                const sub = await this.bridge.call<{ remoteJobId?: string; remoteProjectId?: string; mediaUrls?: string[] }>("submit_generation", { job: { ...current, seed: Math.floor(Math.random() * 2147483647) }, adapter, referenceBlobs: fanoutRefs.referenceBlobs, consistencyPlan: fanoutRefs.consistencyPlan }, 60_000);
                 if (sub?.mediaUrls?.length) return sub.mediaUrls[0];
                 if (!sub?.remoteJobId) return null;
                 const subJob = { ...current, remote_job_id: sub.remoteJobId, remote_project_id: sub.remoteProjectId || current.remote_project_id };
