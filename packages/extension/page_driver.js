@@ -1,6 +1,6 @@
 (function () {
-  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.62") return;
-  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.62";
+  if (window.__FLOWBRIDGE_DRIVER_VER__ === "0.2.63") return;
+  window.__FLOWBRIDGE_DRIVER_VER__ = "0.2.63";
 
   let captureEnabled = false;
   let originalFetch = null;
@@ -1154,7 +1154,7 @@ function deepReplace(template, vars) {
           item = [[null, null, [[[job.prompt]]]], "veo_3_1_i2v_lite", aspectSlot, null, start, ids];
         } else {
           rpcId = "YhhmEf";
-          item = [[null, null, [[[job.prompt]]]], "macaron_cookie_t2v_4s_360p", aspectSlot, null, ids, null, null, [4]];
+          item = [[null, null, [[[job.prompt]]]], "macaron_cookie_t2v_8s", aspectSlot, null, ids, null, null, [8]];
         }
         const res = await callFlowBatchRpc(rpcId, [[item], ctx, [batchId, 1]], projectId);
         lastRaw = res.text;
